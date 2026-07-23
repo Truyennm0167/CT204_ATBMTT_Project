@@ -1,13 +1,13 @@
-import json
 import heapq
 from collections import defaultdict
+from typing import Optional
 
 class HuffmanNode:
     def __init__(self, char, freq):
         self.char = char
         self.freq = freq
-        self.left = None
-        self.right = None
+        self.left: Optional["HuffmanNode"] = None
+        self.right: Optional["HuffmanNode"] = None
 
     # Định nghĩa toán tử so sánh để dùng trong Priority Queue (Min-Heap)
     def __lt__(self, other):
@@ -49,20 +49,86 @@ class HuffmanCoder:
         self._build_codes_helper(node.left, current_code + "0")
         self._build_codes_helper(node.right, current_code + "1")
 
+    def _build_code_lengths(self, node, depth, code_lengths):
+        if node is None:
+            return
+
+        if node.char is not None:
+            code_lengths[node.char] = max(depth, 1)
+            return
+
+        self._build_code_lengths(node.left, depth + 1, code_lengths)
+        self._build_code_lengths(node.right, depth + 1, code_lengths)
+
+    def _build_canonical_codes(self, code_lengths):
+        if not code_lengths:
+            return {}
+
+        ordered_symbols = sorted(code_lengths.items(), key=lambda item: (item[1], ord(item[0])))
+
+        canonical_codes = {}
+        code = 0
+        previous_length = ordered_symbols[0][1]
+
+        for index, (symbol, length) in enumerate(ordered_symbols):
+            if index == 0:
+                canonical_codes[symbol] = format(code, f"0{length}b")
+                continue
+
+            code = (code + 1) << (length - previous_length)
+            canonical_codes[symbol] = format(code, f"0{length}b")
+            previous_length = length
+
+        return canonical_codes
+
+    def _serialize_code_lengths(self, code_lengths):
+        unique_count = len(code_lengths)
+        payload = bytearray()
+        payload += unique_count.to_bytes(2, byteorder="big")
+
+        for symbol, length in sorted(code_lengths.items(), key=lambda item: ord(item[0])):
+            payload += ord(symbol).to_bytes(4, byteorder="big")
+            payload += length.to_bytes(1, byteorder="big")
+
+        return bytes(payload)
+
+    def _deserialize_code_lengths(self, data):
+        if len(data) < 2:
+            raise ValueError("Dữ liệu Huffman không hợp lệ: thiếu số lượng ký tự.")
+
+        unique_count = int.from_bytes(data[:2], byteorder="big")
+        offset = 2
+        code_lengths = {}
+
+        for _ in range(unique_count):
+            if offset + 5 > len(data):
+                raise ValueError("Dữ liệu Huffman không hợp lệ: header bị cắt ngắn.")
+
+            code_point = int.from_bytes(data[offset:offset + 4], byteorder="big")
+            length = data[offset + 4]
+            offset += 5
+            code_lengths[chr(code_point)] = length
+
+        return code_lengths, offset
+
     def compress(self, text: str) -> bytes:
         if not text:
             return b""
-        
-        # 1. Xây dựng cây và từ điển
+
+        # 1. Xây dựng cây và lấy độ dài mã cho từng ký tự
         root = self._build_tree(text)
         self.codes.clear()
         self.reverse_mapping.clear()
-        self._build_codes_helper(root, "")
+        code_lengths = {}
+        self._build_code_lengths(root, 0, code_lengths)
 
-        # 2. Mã hóa văn bản thành chuỗi bit
+        # 2. Tạo mã Huffman canonical để rút gọn header và giữ tính ổn định
+        self.codes = self._build_canonical_codes(code_lengths)
+
+        # 3. Mã hóa văn bản thành chuỗi bit
         encoded_text = "".join([self.codes[char] for char in text])
-        
-        # 3. Thêm padding để chuỗi bit chia hết cho 8 (thành các byte hoàn chỉnh)
+
+        # 4. Thêm padding để chuỗi bit chia hết cho 8 (thành các byte hoàn chỉnh)
         extra_padding = 8 - len(encoded_text) % 8
         encoded_text += "0" * extra_padding
         padded_info = "{0:08b}".format(extra_padding)
@@ -74,37 +140,41 @@ class HuffmanCoder:
             byte = encoded_text[i:i+8]
             b_array.append(int(byte, 2))
 
-        # 4. Đóng gói Từ điển (JSON) + Dữ liệu nén
-        dict_json = json.dumps(self.reverse_mapping, ensure_ascii=False).encode('utf-8')
-        dict_len = len(dict_json)
-        
-        # Format trả về: [4 byte chiều dài từ điển] + [Từ điển JSON] + [Dữ liệu nén]
-        final_payload = dict_len.to_bytes(4, byteorder='big') + dict_json + bytes(b_array)
+        # 5. Đóng gói header canonical + dữ liệu nén
+        header = self._serialize_code_lengths(code_lengths)
+        header_len = len(header)
+
+        # Format trả về: [4 byte chiều dài header] + [header canonical] + [Dữ liệu nén]
+        final_payload = header_len.to_bytes(4, byteorder='big') + header + bytes(b_array)
         return final_payload
 
     def decompress(self, data: bytes) -> str:
         if not data:
             return ""
-        
-        # 1. Tách chiều dài từ điển và JSON từ điển
-        dict_len = int.from_bytes(data[:4], byteorder='big')
-        dict_json = data[4:4+dict_len].decode('utf-8')
-        self.reverse_mapping = json.loads(dict_json)
-        
-        compressed_data = data[4+dict_len:]
-        
-        # 2. Chuyển byte thành chuỗi bit
+
+        # 1. Tách header canonical và dữ liệu nén
+        header_len = int.from_bytes(data[:4], byteorder='big')
+        header = data[4:4 + header_len]
+        code_lengths, _ = self._deserialize_code_lengths(header)
+
+        # 2. Tạo lại mã canonical và reverse mapping
+        self.codes = self._build_canonical_codes(code_lengths)
+        self.reverse_mapping = {code: symbol for symbol, code in self.codes.items()}
+
+        compressed_data = data[4 + header_len:]
+
+        # 3. Chuyển byte thành chuỗi bit
         bit_string = ""
         for byte in compressed_data:
             bit_string += "{0:08b}".format(byte)
-            
-        # 3. Cắt bỏ padding
+
+        # 4. Cắt bỏ padding
         extra_padding = int(bit_string[:8], 2)
         bit_string = bit_string[8:]
         if extra_padding > 0:
             bit_string = bit_string[:-extra_padding]
 
-        # 4. Giải mã chuỗi bit thành văn bản gốc
+        # 5. Giải mã chuỗi bit thành văn bản gốc
         current_code = ""
         decoded_text = ""
         for bit in bit_string:

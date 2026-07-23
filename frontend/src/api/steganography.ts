@@ -1,12 +1,18 @@
-import type { EmbedResponse, ExtractResponse } from '../types'
+import type { EmbedResponse, ExtractResponse, EmbedMode } from '../types'
 
 export async function embedImage(
   image: File,
-  secretText: string
+  secretText: string,
+  mode: EmbedMode = 'improved',
+  secretKey?: string
 ): Promise<EmbedResponse> {
   const formData = new FormData()
   formData.append('image', image)
   formData.append('secret_text', secretText)
+  formData.append('mode', mode)
+  if (secretKey) {
+    formData.append('secret_key', secretKey)
+  }
 
   const res = await fetch('/api/embed', {
     method: 'POST',
@@ -22,10 +28,14 @@ export async function embedImage(
 }
 
 export async function extractImage(
-  stegoImage: File
+  stegoImage: File,
+  secretKey?: string
 ): Promise<ExtractResponse> {
   const formData = new FormData()
   formData.append('stego_image', stegoImage)
+  if (secretKey) {
+    formData.append('secret_key', secretKey)
+  }
 
   const res = await fetch('/api/extract', {
     method: 'POST',

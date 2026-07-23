@@ -57,7 +57,9 @@ def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool,
 @app.post("/api/embed", summary="Nhúng tin mật vào ảnh (Encryption & Steganography)")
 async def embed_message(
     image: UploadFile = File(..., description="Ảnh bìa (Cover Image) định dạng PNG/JPG"),
-    secret_text: str = Form(..., description="Nội dung văn bản cần giấu")
+    secret_text: str = Form(..., description="Nội dung văn bản cần giấu"),
+    mode: str = Form("improved", description="Chế độ: 'improved' (có Huffman) hoặc 'original' (không Huffman)"),
+    secret_key: str = Form(None, description="Khóa bảo mật (tùy chọn, để trống sẽ tự sinh từ ảnh)")
 ):
     """
     API nhận ảnh và văn bản, thực hiện nén, mã hóa lai và nhúng LSB.
@@ -71,35 +73,50 @@ async def embed_message(
             
         stego_path = cover_path.replace(".png", "_stego.png")
 
-        # 2. Chạy luồng Pipeline cốt lõi
-        secret_key = extract_key_from_image(cover_path)
+        # 2. Xác định khóa bảo mật
+        if secret_key:
+            key_bytes = secret_key.encode("utf-8")
+            if len(key_bytes) < 4:
+                raise ValueError("Khóa bảo mật phải có ít nhất 4 ký tự!")
+        else:
+            key_bytes = extract_key_from_image(cover_path)
 
-        payload_data, used_huffman, raw_size, compressed_size = _build_payload_with_compression_flag(secret_text)
-        
-        crypto_module = HybridCrypto(secret_key)
+        # 3. Xây dựng payload theo chế độ
+        if mode == "original":
+            secret_bytes = secret_text.encode("utf-8")
+            payload_data = b"\x00" + secret_bytes
+            used_huffman = False
+            raw_size = len(secret_bytes)
+            compressed_size = raw_size
+        else:
+            payload_data, used_huffman, raw_size, compressed_size = _build_payload_with_compression_flag(secret_text)
+
+        crypto_module = HybridCrypto(key_bytes)
         encrypted_data = crypto_module.encrypt(payload_data)
-        
-        stego_module = LSBSteganography(secret_key)
+
+        stego_module = LSBSteganography(key_bytes)
         stego_module.embed(cover_path, encrypted_data, stego_path)
-        
-        # 3. Tính toán chất lượng
+
+        # 4. Tính toán chất lượng
         mse, psnr = calculate_psnr(cover_path, stego_path)
-        
-        # 4. Đọc ảnh Stego và chuyển thành Base64 để Frontend dễ hiển thị
+
+        # 5. Đọc ảnh Stego và chuyển thành Base64
         with open(stego_path, "rb") as f:
             stego_base64 = base64.b64encode(f.read()).decode('utf-8')
-            
-        # 5. Dọn dẹp file tạm
+
+        # 6. Dọn dẹp file tạm
         os.remove(cover_path)
         os.remove(stego_path)
-        
+
         return JSONResponse(content={
             "status": "success",
             "message": "Giấu tin thành công!",
+            "mode": mode,
+            "key_derived": not bool(secret_key),
             "compression": {
                 "used_huffman": used_huffman,
                 "raw_bytes": raw_size,
-                "payload_bytes": compressed_size if used_huffman else raw_size
+                "payload_bytes": compressed_size
             },
             "metrics": {
                 "mse": round(mse, 6),
@@ -115,7 +132,8 @@ async def embed_message(
 
 @app.post("/api/extract", summary="Rút trích và giải mã tin mật (Extraction & Decryption)")
 async def extract_message(
-    stego_image: UploadFile = File(..., description="Ảnh Stego định dạng PNG")
+    stego_image: UploadFile = File(..., description="Ảnh Stego định dạng PNG"),
+    secret_key: str = Form(None, description="Khóa bảo mật (tùy chọn, để trống sẽ tự sinh từ ảnh)")
 ):
     """
     API nhận ảnh Stego, quét LSB, giải mã và giải nén để lấy lại văn bản gốc.
@@ -126,13 +144,19 @@ async def extract_message(
             temp_stego.write(await stego_image.read())
             stego_path = temp_stego.name
 
-        # 2. Chạy luồng Pipeline giải mã
-        extracted_key = extract_key_from_image(stego_path)
-        
-        extract_module = LSBSteganography(extracted_key)
+        # 2. Xác định khóa bảo mật
+        if secret_key:
+            key_bytes = secret_key.encode("utf-8")
+            if len(key_bytes) < 4:
+                raise ValueError("Khóa bảo mật phải có ít nhất 4 ký tự!")
+        else:
+            key_bytes = extract_key_from_image(stego_path)
+
+        # 3. Chạy luồng Pipeline giải mã
+        extract_module = LSBSteganography(key_bytes)
         extracted_encrypted_data = extract_module.extract(stego_path)
-        
-        decrypt_module = HybridCrypto(extracted_key)
+
+        decrypt_module = HybridCrypto(key_bytes)
         decrypted_payload = decrypt_module.decrypt(extracted_encrypted_data)
 
         if not decrypted_payload:

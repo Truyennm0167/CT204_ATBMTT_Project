@@ -1,6 +1,13 @@
 export interface EmbedResponse {
   status: string
   message: string
+  mode: string
+  key_derived: boolean
+  compression: {
+    used_huffman: boolean
+    raw_bytes: number
+    payload_bytes: number
+  }
   metrics: {
     mse: number
     psnr: number
@@ -17,3 +24,5 @@ export interface ExtractResponse {
 export interface ApiError {
   detail: string
 }
+
+export type EmbedMode = 'improved' | 'original'

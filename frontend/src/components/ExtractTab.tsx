@@ -6,6 +6,7 @@ import ImagePreview from './ImagePreview'
 export default function ExtractTab() {
   const [image, setImage] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
+  const [secretKey, setSecretKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<ExtractResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -29,7 +30,7 @@ export default function ExtractTab() {
     setResult(null)
 
     try {
-      const res = await extractImage(image)
+      const res = await extractImage(image, secretKey || undefined)
       setResult(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi không xác định')
@@ -56,6 +57,23 @@ export default function ExtractTab() {
             <ImagePreview src={imagePreview} alt="Stego image" label="Ảnh stego" />
           </div>
         )}
+      </div>
+
+      {/* Khóa bảo mật */}
+      <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
+        <label className="block text-sm font-medium text-gray-700 mb-2">
+          Khóa bảo mật
+        </label>
+        <input
+          type="text"
+          value={secretKey}
+          onChange={(e) => setSecretKey(e.target.value)}
+          className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+          placeholder="Để trống nếu dùng khóa tự sinh từ ảnh"
+        />
+        <p className="text-xs text-gray-400 mt-1">
+          Nhập khóa nếu ảnh được giấu bằng khóa tùy chỉnh, ngược lại để trống
+        </p>
       </div>
 
       {/* Button */}

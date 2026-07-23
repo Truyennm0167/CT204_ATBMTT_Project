@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ChangeEvent } from 'react'
 import { embedImage } from '../api/steganography'
-import type { EmbedResponse } from '../types'
+import type { EmbedResponse, EmbedMode } from '../types'
 import ImagePreview from './ImagePreview'
 import MetricsCard from './MetricsCard'
 
@@ -8,6 +8,8 @@ export default function EmbedTab() {
   const [image, setImage] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
   const [secretText, setSecretText] = useState('')
+  const [secretKey, setSecretKey] = useState('')
+  const [mode, setMode] = useState<EmbedMode>('improved')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<EmbedResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -31,7 +33,7 @@ export default function EmbedTab() {
     setResult(null)
 
     try {
-      const res = await embedImage(image, secretText)
+      const res = await embedImage(image, secretText, mode, secretKey || undefined)
       setResult(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi không xác định')
@@ -39,6 +41,10 @@ export default function EmbedTab() {
       setLoading(false)
     }
   }
+
+  const compressionRatio = result
+    ? ((result.compression.raw_bytes / result.compression.payload_bytes) * 100).toFixed(1)
+    : null
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
@@ -74,6 +80,42 @@ export default function EmbedTab() {
         />
       </div>
 
+      {/* Khóa bảo mật & Chế độ */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            Khóa bảo mật
+          </label>
+          <input
+            type="text"
+            value={secretKey}
+            onChange={(e) => setSecretKey(e.target.value)}
+            className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            placeholder="Để trống để tự sinh từ ảnh"
+          />
+          <p className="text-xs text-gray-400 mt-1">Tối thiểu 4 ký tự nếu nhập</p>
+        </div>
+
+        <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            Chế độ
+          </label>
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value as EmbedMode)}
+            className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white"
+          >
+            <option value="improved">Cải tiến (có nén Huffman)</option>
+            <option value="original">Gốc (không nén)</option>
+          </select>
+          <p className="text-xs text-gray-400 mt-1">
+            {mode === 'improved'
+              ? 'Nén Huffman trước khi mã hóa — giảm dung lượng, tăng sức chứa'
+              : 'Giấu trực tiếp không qua nén — dung lượng payload lớn hơn'}
+          </p>
+        </div>
+      </div>
+
       {/* Button */}
       <button
         type="submit"
@@ -107,6 +149,26 @@ export default function EmbedTab() {
             {result.message}
           </div>
           <MetricsCard mse={result.metrics.mse} psnr={result.metrics.psnr} />
+
+          {/* Thông tin nén */}
+          <div className="bg-white rounded-xl shadow-md p-4 border border-gray-200">
+            <h3 className="text-sm font-medium text-gray-600 mb-3">Thông tin payload</h3>
+            <div className="grid grid-cols-3 gap-4 text-center">
+              <div>
+                <p className="text-xs text-gray-500">Kích thước gốc</p>
+                <p className="text-lg font-bold text-gray-700">{result.compression.raw_bytes} B</p>
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Kích thước sau nén</p>
+                <p className="text-lg font-bold text-gray-700">{result.compression.payload_bytes} B</p>
+              </div>
+              <div>
+                <p className="text-xs text-gray-500">Tỷ lệ nén (CR)</p>
+                <p className="text-lg font-bold text-indigo-700">{compressionRatio}%</p>
+              </div>
+            </div>
+          </div>
+
           <ImagePreview
             src={result.stego_image_base64}
             alt="Stego image"

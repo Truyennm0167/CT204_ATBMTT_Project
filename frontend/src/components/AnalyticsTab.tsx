@@ -95,13 +95,16 @@ function calculateMsePsnr(
   coverData: ImageData,
   stegoData: ImageData
 ): { mse: number; psnr: number } {
-  const pixels = coverData.data.length
+  const totalPixels = coverData.width * coverData.height
   let sumSq = 0
-  for (let i = 0; i < pixels; i++) {
-    const diff = coverData.data[i] - stegoData.data[i]
-    sumSq += diff * diff
+  for (let i = 0; i < totalPixels; i++) {
+    const idx = i * 4
+    const dr = coverData.data[idx] - stegoData.data[idx]
+    const dg = coverData.data[idx + 1] - stegoData.data[idx + 1]
+    const db = coverData.data[idx + 2] - stegoData.data[idx + 2]
+    sumSq += dr * dr + dg * dg + db * db
   }
-  const mse = sumSq / (pixels / 4)
+  const mse = sumSq / (totalPixels * 3)
   if (mse === 0) return { mse: 0, psnr: Infinity }
   const psnr = 20 * Math.log10(255 / Math.sqrt(mse))
   return { mse, psnr }

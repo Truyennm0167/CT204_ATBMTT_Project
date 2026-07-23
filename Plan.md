@@ -16,9 +16,9 @@
 
 ### Các chức năng chính của Web App
 
-1. **Tab Embed (Giấu tin):** Tải ảnh Cover, nhập Mật thư, nhập Khóa bảo mật (tùy chọn) → Chọn chế độ (Gốc vs Cải tiến) → Tải ảnh Stego thu được.
+1. **Tab Embed (Giấu tin):** Tải ảnh Cover, nhập Mật thư, nhập Khóa bảo mật (tùy chọn) → Chọn chế độ (Gốc/Cải tiến) → Tải ảnh Stego thu được.
 2. **Tab Extract (Trích xuất):** Tải ảnh Stego, nhập Khóa (tùy chọn) → Giải mã và hiển thị mật thư gốc.
-3. **Tab Analytics (Phân tích):** So sánh biểu đồ Histogram của ảnh trước/sau giấu tin (RGB); Tính hiển thị PSNR, MSE trực tiếp trên giao diện.
+3. **Tab Analytics (Phân tích):** So sánh biểu đồ Histogram RGB của ảnh Cover và Stego; Tính toán MSE, PSNR giữa hai ảnh; Hiển thị tỷ lệ nén (CR) từ kết quả giấu tin.
 
 ## **I. MỤC TIÊU ĐỒ ÁN (OBJECTIVES)**
 

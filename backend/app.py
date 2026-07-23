@@ -39,6 +39,21 @@ def calculate_psnr(img1_path, img2_path):
     psnr = 20 * math.log10(max_pixel / math.sqrt(mse))
     return mse, psnr
 
+
+def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool, int, int]:
+    """Build payload bytes and decide whether Huffman should be used."""
+    secret_bytes = secret_text.encode("utf-8")
+    raw_size = len(secret_bytes)
+
+    coder = HuffmanCoder()
+    compressed_data = coder.compress(secret_text)
+    compressed_size = len(compressed_data)
+
+    if compressed_size < raw_size:
+        return b"\x01" + compressed_data, True, raw_size, compressed_size
+
+    return b"\x00" + secret_bytes, False, raw_size, compressed_size
+
 @app.post("/api/embed", summary="Nhúng tin mật vào ảnh (Encryption & Steganography)")
 async def embed_message(
     image: UploadFile = File(..., description="Ảnh bìa (Cover Image) định dạng PNG/JPG"),
@@ -58,12 +73,11 @@ async def embed_message(
 
         # 2. Chạy luồng Pipeline cốt lõi
         secret_key = extract_key_from_image(cover_path)
-        
-        coder = HuffmanCoder()
-        compressed_data = coder.compress(secret_text)
+
+        payload_data, used_huffman, raw_size, compressed_size = _build_payload_with_compression_flag(secret_text)
         
         crypto_module = HybridCrypto(secret_key)
-        encrypted_data = crypto_module.encrypt(compressed_data)
+        encrypted_data = crypto_module.encrypt(payload_data)
         
         stego_module = LSBSteganography(secret_key)
         stego_module.embed(cover_path, encrypted_data, stego_path)
@@ -82,6 +96,11 @@ async def embed_message(
         return JSONResponse(content={
             "status": "success",
             "message": "Giấu tin thành công!",
+            "compression": {
+                "used_huffman": used_huffman,
+                "raw_bytes": raw_size,
+                "payload_bytes": compressed_size if used_huffman else raw_size
+            },
             "metrics": {
                 "mse": round(mse, 6),
                 "psnr": round(psnr, 2)
@@ -114,10 +133,19 @@ async def extract_message(
         extracted_encrypted_data = extract_module.extract(stego_path)
         
         decrypt_module = HybridCrypto(extracted_key)
-        decrypted_compressed_data = decrypt_module.decrypt(extracted_encrypted_data)
-        
-        decoder = HuffmanCoder()
-        final_text = decoder.decompress(decrypted_compressed_data)
+        decrypted_payload = decrypt_module.decrypt(extracted_encrypted_data)
+
+        if not decrypted_payload:
+            raise ValueError("Dữ liệu giải mã trống.")
+
+        compression_flag = decrypted_payload[0]
+        message_data = decrypted_payload[1:]
+
+        if compression_flag == 1:
+            decoder = HuffmanCoder()
+            final_text = decoder.decompress(message_data)
+        else:
+            final_text = message_data.decode("utf-8")
         
         # 3. Dọn dẹp file tạm
         os.remove(stego_path)

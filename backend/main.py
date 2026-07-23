@@ -23,14 +23,14 @@ def calculate_psnr(img1_path, img2_path):
 def main():
     # --- THIẾT LẬP MÔI TRƯỜNG ---
     cover_image_path = "./data/cover_image/cover.jpg" # Cần chuẩn bị 1 ảnh bất kỳ đặt tên cover.jpg
-    stego_image_path = "./data/stego_image/stego_output.jpg"
+    stego_image_path = "./data/stego_image/stego_output.png"
     
     if not os.path.exists(cover_image_path):
         print(f"[!] Lỗi: Hãy chuẩn bị một bức ảnh '{cover_image_path}' cùng thư mục để chạy test.")
         return
 
     # Văn bản cần giấu (Edge Case test có chứa kí tự tiếng Việt)
-    secret_text = "Báo cáo Đồ án: Hệ thống Giấu tin Đa tầng MLS bảo mật chống tấn công Brute-Force cực kỳ hiệu quả!"
+    secret_text = "Báo cáo Đồ án: Hệ thống Giấu tin Đa tầng MLS bảo mật chống tấn công Brute-Force cực kỳ hiệu quả! Đây là một ví dụ về văn bản tiếng Việt có dấu, bao gồm các ký tự đặc biệt: ă, â, ê, ô, ơ, ư, đ, và các dấu câu như !, ?, ., ,. Hệ thống này sử dụng kết hợp các kỹ thuật: Nén Huffman, Mã hóa Lai (Blowfish + AES), và Giấu tin LSB Cải tiến dựa trên Bản đồ Logistic. Đây là một minh chứng cho việc bảo vệ thông tin nhạy cảm trong môi trường số hiện nay. Dữ liệu được giấu trong ảnh mà không làm thay đổi đáng kể chất lượng hình ảnh, đảm bảo tính bảo mật và vô hình với mắt thường. Hệ thống cũng được thiết kế để chống lại các cuộc tấn công Brute-Force, nhờ vào việc sử dụng khóa bí mật được trích xuất từ thuộc tính của ảnh gốc, đảm bảo rằng chỉ những người có quyền truy cập mới có thể giải mã thông tin. Đây là một bước tiến quan trọng trong lĩnh vực bảo mật thông tin và giấu tin số. Đây là một ví dụ về cách mà các kỹ thuật mã hóa và giấu tin có thể được kết hợp để tạo ra một hệ thống bảo mật mạnh mẽ, đồng thời vẫn giữ được tính tiện dụng và hiệu quả trong việc truyền tải thông tin nhạy cảm."
     
     print("="*50)
     print(" BƯỚC 1: NHÚNG TIN MẬT VÀO ẢNH (SENDER)")

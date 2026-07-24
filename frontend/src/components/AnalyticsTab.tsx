@@ -136,8 +136,6 @@ export default function AnalyticsTab() {
   const [coverPreview, setCoverPreview] = useState<string | null>(null)
   const [stegoPreview, setStegoPreview] = useState<string | null>(null)
   const [metrics, setMetrics] = useState<{ mse: number; psnr: number } | null>(null)
-  const [rawBytes, setRawBytes] = useState('')
-  const [payloadBytes, setPayloadBytes] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const coverCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -254,39 +252,6 @@ export default function AnalyticsTab() {
               className="mt-3 w-full rounded-lg border border-gray-200 max-h-48 object-contain"
             />
           )}
-        </div>
-      </div>
-
-      {/* Compression info inputs */}
-      <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-        <h3 className="text-sm font-medium text-gray-700 mb-3">Thông tin nén (tùy chọn)</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Kích thước text gốc (bytes)
-            </label>
-            <input
-              type="number"
-              min="0"
-              value={rawBytes}
-              onChange={(e) => setRawBytes(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              placeholder="VD: 1500"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Kích thước payload sau nén (bytes)
-            </label>
-            <input
-              type="number"
-              min="0"
-              value={payloadBytes}
-              onChange={(e) => setPayloadBytes(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              placeholder="VD: 800"
-            />
-          </div>
         </div>
       </div>
 

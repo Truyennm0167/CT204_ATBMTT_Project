@@ -27,7 +27,6 @@ function drawHistogram(
   const ctx = canvas.getContext('2d')!
   const w = canvas.width
   const h = canvas.height
-  const barW = w / 256
   const colors: [string, string][] = [
     ['#ef4444', '#fecaca'],
     ['#22c55e', '#bbf7d0'],
@@ -58,12 +57,13 @@ function drawHistogram(
   ctx.restore()
 
   const channels = [data.r, data.g, data.b]
+  const barW = chartW / 256
   for (let ci = 0; ci < 3; ci++) {
     ctx.fillStyle = colors[ci][0]
     ctx.globalAlpha = 0.7
     for (let i = 0; i < 256; i++) {
       const barH = (channels[ci][i] / maxVal) * chartH
-      const x = pad.left + i * barW * (chartW / 256) + 1
+      const x = pad.left + i * barW + 1
       const y = pad.top + chartH - barH
       ctx.fillRect(x, y, Math.max(1, barW - 1), barH)
     }
@@ -323,29 +323,6 @@ export default function AnalyticsTab() {
                   ? '⚠️ Chấp nhận được, có thể thấy nhiễu nhẹ'
                   : '❌ Chất lượng kém, dễ bị phát hiện'}
               </p>
-
-              {/* Compression info */}
-              {rawBytes && payloadBytes && Number(rawBytes) > 0 && Number(payloadBytes) > 0 && (
-                <div className="mt-4 pt-4 border-t border-gray-200">
-                  <h4 className="text-sm font-medium text-gray-600 mb-3">Thông tin nén</h4>
-                  <div className="grid grid-cols-3 gap-4 text-center">
-                    <div>
-                      <p className="text-xs text-gray-500">Kích thước gốc</p>
-                      <p className="text-lg font-bold text-gray-700">{Number(rawBytes).toLocaleString()} B</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-gray-500">Payload sau nén</p>
-                      <p className="text-lg font-bold text-gray-700">{Number(payloadBytes).toLocaleString()} B</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-gray-500">Tỷ lệ nén (CR)</p>
-                      <p className="text-lg font-bold text-indigo-700">
-                        {((Number(payloadBytes) / Number(rawBytes)) * 100).toFixed(1)}%
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </>

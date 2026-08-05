@@ -1,47 +1,114 @@
+import math
 import os
+import tempfile
+from typing import Optional
+
+import base64
 import cv2
 import numpy as np
-import math
-import tempfile
-import base64
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-# Import các module cốt lõi đã viết ở Giai đoạn 3
-from huffman import HuffmanCoder
+# Import các module cốt lõi
 from crypto import HybridCrypto
-from image_key import extract_key_from_image
+from huffman import HuffmanCoder
+from image_key import extract_key_from_image, get_key_info
 from steganography import LSBSteganography
 
 app = FastAPI(
     title="MLS Steganography API",
-    description="API cho hệ thống Giấu tin đa tầng (Blowfish + AES + LSB + Huffman)",
-    version="1.0.0"
+    description=(
+        "API cho hệ thống Giấu tin đa tầng "
+        "(Blowfish + AES biến độ dài + LSB phân vùng 50/25/25 + Huffman)"
+    ),
+    version="2.0.0",
 )
 
-# Cấu hình CORS để Frontend (React/Vue/Streamlit) ở port khác có thể gọi API được
+# Cấu hình CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Trong thực tế nên để domain cụ thể ví dụ: ["http://localhost:3000"]
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-def calculate_psnr(img1_path, img2_path):
+# ─── Ngưỡng PSNR tối thiểu cho phép giải mã ────────────────────────────────
+# LSB steganography chuẩn cho PSNR ≈ 48–55 dB.
+# Nếu ảnh bị nén (JPEG) hoặc chỉnh sửa thêm, PSNR sẽ giảm xuống < 35 dB.
+PSNR_MIN_THRESHOLD = 35.0
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Helper functions
+# ════════════════════════════════════════════════════════════════════════════
+
+def calculate_psnr(img1_path: str, img2_path: str) -> tuple[float, float]:
+    """Tính MSE và PSNR giữa hai ảnh."""
     img1 = cv2.imread(img1_path)
     img2 = cv2.imread(img2_path)
+    if img1 is None or img2 is None:
+        raise FileNotFoundError("Không thể đọc ảnh để tính PSNR.")
+    if img1.shape != img2.shape:
+        raise ValueError("Kích thước ảnh không khớp khi tính PSNR.")
     mse = np.mean((img1.astype(np.float64) - img2.astype(np.float64)) ** 2)
     if mse == 0:
-        return 0, float('inf')
-    max_pixel = 255.0
-    psnr = 20 * math.log10(max_pixel / math.sqrt(mse))
-    return mse, psnr
+        return 0.0, float("inf")
+    psnr = 20 * math.log10(255.0 / math.sqrt(mse))
+    return float(mse), float(psnr)
+
+
+def calculate_histogram(img_path: str) -> dict:
+    """
+    Tính histogram cho từng kênh màu (B, G, R).
+    Trả về entropy và mean của mỗi kênh thay vì 256 giá trị đầy đủ
+    để giữ response nhỏ gọn.
+    """
+    img = cv2.imread(img_path)
+    if img is None:
+        return {}
+
+    result = {}
+    channel_names = ["blue", "green", "red"]
+    for i, name in enumerate(channel_names):
+        hist = cv2.calcHist([img], [i], None, [256], [0, 256]).flatten()
+        total = hist.sum()
+        probs = hist / total if total > 0 else hist
+        probs_nonzero = probs[probs > 0]
+        entropy = float(-np.sum(probs_nonzero * np.log2(probs_nonzero)))
+        result[name] = {
+            "mean": round(float(np.average(np.arange(256), weights=probs)), 4),
+            "entropy": round(entropy, 6),
+            "peak_bin": int(np.argmax(hist)),
+        }
+    return result
+
+
+def calculate_image_weight(img_path: str) -> dict:
+    """
+    Tính 'trọng số' ảnh: mean intensity, tổng pixel values và entropy tổng thể.
+    Dùng để xác minh tính toàn vẹn và bảo mật của ảnh stego.
+    """
+    img = cv2.imread(img_path)
+    if img is None:
+        return {}
+
+    flat = img.flatten().astype(np.float64)
+    pixel_counts = np.bincount(img.flatten().astype(np.uint8), minlength=256)
+    probs = pixel_counts / flat.size
+    probs_nz = probs[probs > 0]
+    entropy = float(-np.sum(probs_nz * np.log2(probs_nz)))
+
+    return {
+        "mean_intensity": round(float(np.mean(flat)), 4),
+        "total_weight": round(float(np.sum(flat)), 2),
+        "entropy": round(entropy, 6),
+    }
 
 
 def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool, int, int]:
-    """Build payload bytes and decide whether Huffman should be used."""
+    """Nén bằng Huffman (nếu có lợi) và thêm flag byte."""
     secret_bytes = secret_text.encode("utf-8")
     raw_size = len(secret_bytes)
 
@@ -51,136 +118,237 @@ def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool,
 
     if compressed_size < raw_size:
         return b"\x01" + compressed_data, True, raw_size, compressed_size
+    return b"\x00" + secret_bytes, False, raw_size, raw_size
 
-    return b"\x00" + secret_bytes, False, raw_size, compressed_size
+
+# ════════════════════════════════════════════════════════════════════════════
+# Endpoints
+# ════════════════════════════════════════════════════════════════════════════
 
 @app.post("/api/embed", summary="Nhúng tin mật vào ảnh (Encryption & Steganography)")
 async def embed_message(
-    image: UploadFile = File(..., description="Ảnh bìa (Cover Image) định dạng PNG/JPG"),
+    image: UploadFile = File(..., description="Ảnh bìa (Cover Image) PNG/JPG"),
     secret_text: str = Form(..., description="Nội dung văn bản cần giấu"),
-    mode: str = Form("improved", description="Chế độ: 'improved' (có Huffman) hoặc 'original' (không Huffman)"),
-    secret_key: str = Form(None, description="Khóa bảo mật (tùy chọn, để trống sẽ tự sinh từ ảnh)")
+    mode: str = Form("improved", description="'improved' (Huffman) hoặc 'original'"),
+    secret_key: str = Form(None, description="Khóa tùy chọn — để trống sẽ tự sinh từ ảnh"),
 ):
     """
-    API nhận ảnh và văn bản, thực hiện nén, mã hóa lai và nhúng LSB.
-    Trả về ảnh Stego (Base64) và các chỉ số đo lường (MSE, PSNR).
+    Pipeline nhúng tin:
+      1. Sinh/xác định khóa từ ảnh (key length thay đổi theo kích thước ảnh)
+      2. Nén (Huffman) nếu mode='improved'
+      3. Mã hóa Blowfish + AES (hybrid, biến độ dài)
+      4. Nhúng LSB theo phân vùng 50/25/25 với multi-segment scatter
+      5. Tính PSNR, histogram và image weight
     """
+    cover_path = stego_path = None
     try:
-        # 1. Lưu ảnh upload vào file tạm
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_cover:
-            temp_cover.write(await image.read())
-            cover_path = temp_cover.name
-            
+        # 1. Lưu ảnh tạm
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
+            tf.write(await image.read())
+            cover_path = tf.name
         stego_path = cover_path.replace(".png", "_stego.png")
 
-        # 2. Xác định khóa bảo mật
+        # 2. Xác định khóa
         if secret_key:
+            if len(secret_key) < 4:
+                raise ValueError("Khóa phải có ít nhất 4 ký tự!")
             key_bytes = secret_key.encode("utf-8")
-            if len(key_bytes) < 4:
-                raise ValueError("Khóa bảo mật phải có ít nhất 4 ký tự!")
         else:
             key_bytes = extract_key_from_image(cover_path)
 
-        # 3. Xây dựng payload theo chế độ
+        key_info = get_key_info(cover_path)
+
+        # 3. Xây dựng payload
         if mode == "original":
             secret_bytes = secret_text.encode("utf-8")
             payload_data = b"\x00" + secret_bytes
-            used_huffman = False
-            raw_size = len(secret_bytes)
-            compressed_size = raw_size
+            used_huffman, raw_size, compressed_size = False, len(secret_bytes), len(secret_bytes)
         else:
-            payload_data, used_huffman, raw_size, compressed_size = _build_payload_with_compression_flag(secret_text)
+            payload_data, used_huffman, raw_size, compressed_size = (
+                _build_payload_with_compression_flag(secret_text)
+            )
 
+        # 4. Mã hóa
         crypto_module = HybridCrypto(key_bytes)
         encrypted_data = crypto_module.encrypt(payload_data)
 
+        # 5. Nhúng LSB (phân vùng 50/25/25 + multi-segment + decoy)
         stego_module = LSBSteganography(key_bytes)
-        stego_module.embed(cover_path, encrypted_data, stego_path)
+        segment_info = stego_module.embed(cover_path, encrypted_data, stego_path)
 
-        # 4. Tính toán chất lượng
+        # 6. Đo lường chất lượng
         mse, psnr = calculate_psnr(cover_path, stego_path)
 
-        # 5. Đọc ảnh Stego và chuyển thành Base64
-        with open(stego_path, "rb") as f:
-            stego_base64 = base64.b64encode(f.read()).decode('utf-8')
+        # 7. Histogram và Image Weight
+        cover_histogram = calculate_histogram(cover_path)
+        stego_histogram = calculate_histogram(stego_path)
+        cover_weight    = calculate_image_weight(cover_path)
+        stego_weight    = calculate_image_weight(stego_path)
 
-        # 6. Dọn dẹp file tạm
-        os.remove(cover_path)
-        os.remove(stego_path)
+        # 8. Đọc ảnh Stego → Base64
+        with open(stego_path, "rb") as f:
+            stego_base64 = base64.b64encode(f.read()).decode("utf-8")
 
         return JSONResponse(content={
             "status": "success",
             "message": "Giấu tin thành công!",
             "mode": mode,
-            "key_derived": not bool(secret_key),
+            "key_info": {
+                "derived_from_image": not bool(secret_key),
+                "key_length_bytes": key_info["key_length_bytes"],
+                "aes_mode": key_info["aes_mode"],
+                "mask_value": key_info["mask_value"],
+            },
             "compression": {
                 "used_huffman": used_huffman,
                 "raw_bytes": raw_size,
-                "payload_bytes": compressed_size
+                "payload_bytes": compressed_size,
+            },
+            "steganography": {
+                "num_segments": segment_info["num_segments"],
+                "secret_zone_pixels": segment_info["secret_zone_pixels"],
+                "decoy_zone_pixels": segment_info["decoy_zone_pixels"],
+                "capacity_usage_pct": segment_info["capacity_usage_pct"],
             },
             "metrics": {
                 "mse": round(mse, 6),
-                "psnr": round(psnr, 2)
+                "psnr": round(psnr, 2) if math.isfinite(psnr) else "inf",
             },
-            "stego_image_base64": f"data:image/png;base64,{stego_base64}"
+            "image_analysis": {
+                "cover": {
+                    "histogram": cover_histogram,
+                    "weight": cover_weight,
+                },
+                "stego": {
+                    "histogram": stego_histogram,
+                    "weight": stego_weight,
+                },
+            },
+            "stego_image_base64": f"data:image/png;base64,{stego_base64}",
         })
-        
+
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi hệ thống: {str(e)}")
+    finally:
+        for path in [cover_path, stego_path]:
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
 
 @app.post("/api/extract", summary="Rút trích và giải mã tin mật (Extraction & Decryption)")
 async def extract_message(
-    stego_image: UploadFile = File(..., description="Ảnh Stego định dạng PNG"),
-    secret_key: str = Form(None, description="Khóa bảo mật (tùy chọn, để trống sẽ tự sinh từ ảnh)")
+    stego_image: UploadFile = File(..., description="Ảnh Stego PNG"),
+    cover_image: Optional[UploadFile] = File(
+        None,
+        description=(
+            "Ảnh gốc (Cover Image) để kiểm tra PSNR — bắt buộc nếu muốn "
+            "kích hoạt PSNR guard. Nếu PSNR < ngưỡng, giải mã bị từ chối."
+        ),
+    ),
+    secret_key: str = Form(None, description="Khóa bảo mật (để trống → tự sinh từ ảnh)"),
+    psnr_threshold: float = Form(
+        PSNR_MIN_THRESHOLD,
+        description=f"Ngưỡng PSNR tối thiểu (dB), mặc định {PSNR_MIN_THRESHOLD}",
+    ),
 ):
     """
-    API nhận ảnh Stego, quét LSB, giải mã và giải nén để lấy lại văn bản gốc.
+    Pipeline giải mã:
+      0. (Tùy chọn) Kiểm tra PSNR so với ảnh gốc — từ chối nếu < ngưỡng
+      1. Trích xuất dữ liệu mã hóa từ Secret Zone (25%)
+      2. Giải mã AES → Blowfish
+      3. Giải nén Huffman nếu cần
     """
+    stego_path = cover_path = None
     try:
-        # 1. Lưu ảnh upload vào file tạm
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as temp_stego:
-            temp_stego.write(await stego_image.read())
-            stego_path = temp_stego.name
+        # Lưu ảnh Stego tạm
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
+            tf.write(await stego_image.read())
+            stego_path = tf.name
 
-        # 2. Xác định khóa bảo mật
+        # ── PSNR Guard (nếu có ảnh gốc) ─────────────────────────────────
+        psnr_result = None
+        if cover_image is not None:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf2:
+                tf2.write(await cover_image.read())
+                cover_path = tf2.name
+
+            mse, psnr = calculate_psnr(cover_path, stego_path)
+            psnr_result = {"mse": round(mse, 6), "psnr": round(psnr, 2) if math.isfinite(psnr) else "inf"}
+
+            if psnr < psnr_threshold:
+                raise ValueError(
+                    f"PSNR quá thấp ({psnr:.2f} dB < ngưỡng {psnr_threshold} dB).\n"
+                    f"Ảnh Stego có thể đã bị nén, chỉnh sửa hoặc hỏng. "
+                    f"Không thể thực hiện giải mã."
+                )
+
+        # ── Xác định khóa ────────────────────────────────────────────────
         if secret_key:
+            if len(secret_key) < 4:
+                raise ValueError("Khóa phải có ít nhất 4 ký tự!")
             key_bytes = secret_key.encode("utf-8")
-            if len(key_bytes) < 4:
-                raise ValueError("Khóa bảo mật phải có ít nhất 4 ký tự!")
         else:
             key_bytes = extract_key_from_image(stego_path)
 
-        # 3. Chạy luồng Pipeline giải mã
-        extract_module = LSBSteganography(key_bytes)
-        extracted_encrypted_data = extract_module.extract(stego_path)
+        # ── Trích xuất + giải mã ─────────────────────────────────────────
+        extractor = LSBSteganography(key_bytes)
+        extracted_encrypted = extractor.extract(stego_path)
 
-        decrypt_module = HybridCrypto(key_bytes)
-        decrypted_payload = decrypt_module.decrypt(extracted_encrypted_data)
+        decryptor = HybridCrypto(key_bytes)
+        decrypted_payload = decryptor.decrypt(extracted_encrypted)
 
         if not decrypted_payload:
             raise ValueError("Dữ liệu giải mã trống.")
 
+        # ── Giải nén (nếu có flag Huffman) ──────────────────────────────
         compression_flag = decrypted_payload[0]
-        message_data = decrypted_payload[1:]
+        message_data     = decrypted_payload[1:]
 
         if compression_flag == 1:
-            decoder = HuffmanCoder()
-            final_text = decoder.decompress(message_data)
+            final_text = HuffmanCoder().decompress(message_data)
         else:
             final_text = message_data.decode("utf-8")
-        
-        # 3. Dọn dẹp file tạm
-        os.remove(stego_path)
-        
-        return JSONResponse(content={
+
+        # ── Histogram và Weight của ảnh Stego ───────────────────────────
+        stego_histogram = calculate_histogram(stego_path)
+        stego_weight    = calculate_image_weight(stego_path)
+
+        response_data = {
             "status": "success",
             "message": "Giải mã thành công!",
-            "secret_text": final_text
-        })
-        
+            "secret_text": final_text,
+            "image_analysis": {
+                "stego": {
+                    "histogram": stego_histogram,
+                    "weight": stego_weight,
+                },
+            },
+        }
+        if psnr_result is not None:
+            response_data["psnr_check"] = {
+                **psnr_result,
+                "threshold": psnr_threshold,
+                "passed": True,
+            }
+
+        return JSONResponse(content=response_data)
+
     except ValueError as ve:
-        raise HTTPException(status_code=400, detail="Không tìm thấy dữ liệu mật hoặc ảnh đã bị chỉnh sửa.")
+        raise HTTPException(
+            status_code=400,
+            detail=str(ve) if str(ve) else "Không tìm thấy dữ liệu mật hoặc ảnh đã bị chỉnh sửa.",
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi hệ thống: {str(e)}")
+    finally:
+        for path in [stego_path, cover_path]:
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass

@@ -2,4 +2,5 @@ __pycache__/
 node_modules/
 dist/
 .vite/
-backend/test/data/
+backend/test/
+temp/

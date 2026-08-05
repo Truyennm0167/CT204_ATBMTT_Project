@@ -11,7 +11,7 @@ export default function ImagePreview({ src, alt, label }: ImagePreviewProps) {
       <img
         src={src}
         alt={alt}
-        className="w-full rounded-lg border border-gray-200"
+        className="object-contain max-h-48 rounded-lg border border-gray-200"
       />
     </div>
   )

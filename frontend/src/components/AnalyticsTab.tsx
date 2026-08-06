@@ -1,4 +1,5 @@
-import { useRef, useEffect, useState, type ChangeEvent } from 'react'
+import { useRef, useEffect, useState } from 'react'
+import ImageDropzone from './ImageDropzone'
 
 interface HistogramData {
   r: number[]
@@ -192,24 +193,18 @@ export default function AnalyticsTab() {
     }
   }, [coverFile, stegoFile])
 
-  function handleCoverChange(e: ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0]
-    if (f) {
-      setCoverFile(f)
-      setCoverPreview(URL.createObjectURL(f))
-      setMetrics(null)
-      setError(null)
-    }
+  function handleCoverChange(file: File) {
+    setCoverFile(file)
+    setCoverPreview(URL.createObjectURL(file))
+    setMetrics(null)
+    setError(null)
   }
 
-  function handleStegoChange(e: ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0]
-    if (f) {
-      setStegoFile(f)
-      setStegoPreview(URL.createObjectURL(f))
-      setMetrics(null)
-      setError(null)
-    }
+  function handleStegoChange(file: File) {
+    setStegoFile(file)
+    setStegoPreview(URL.createObjectURL(file))
+    setMetrics(null)
+    setError(null)
   }
 
   return (
@@ -220,11 +215,10 @@ export default function AnalyticsTab() {
           <label className="block text-sm font-medium text-gray-700 mb-2">
             Ảnh gốc (Cover Image)
           </label>
-          <input
-            type="file"
+          <ImageDropzone
             accept="image/png,image/jpeg,image/jpg"
-            onChange={handleCoverChange}
-            className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
+            label="Chọn ảnh gốc"
+            onFileSelected={handleCoverChange}
           />
           {coverPreview && (
             <img
@@ -239,11 +233,10 @@ export default function AnalyticsTab() {
           <label className="block text-sm font-medium text-gray-700 mb-2">
             Ảnh sau giấu tin (Stego Image)
           </label>
-          <input
-            type="file"
+          <ImageDropzone
             accept="image/png"
-            onChange={handleStegoChange}
-            className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
+            label="Chọn ảnh stego"
+            onFileSelected={handleStegoChange}
           />
           {stegoPreview && (
             <img

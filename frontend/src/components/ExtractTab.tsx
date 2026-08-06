@@ -1,6 +1,7 @@
-import { useState, type FormEvent, type ChangeEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { extractImage } from '../api/steganography'
 import type { ExtractResponse } from '../types'
+import ImageDropzone from './ImageDropzone'
 import ImagePreview from './ImagePreview'
 
 export default function ExtractTab() {
@@ -11,14 +12,11 @@ export default function ExtractTab() {
   const [result, setResult] = useState<ExtractResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  function handleImageChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (file) {
-      setImage(file)
-      setImagePreview(URL.createObjectURL(file))
-      setResult(null)
-      setError(null)
-    }
+  function handleImageChange(file: File) {
+    setImage(file)
+    setImagePreview(URL.createObjectURL(file))
+    setResult(null)
+    setError(null)
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -46,11 +44,10 @@ export default function ExtractTab() {
         <label className="block text-sm font-medium text-gray-700 mb-2">
           Ảnh chứa tin mật (stego image)
         </label>
-        <input
-          type="file"
+        <ImageDropzone
           accept="image/png"
-          onChange={handleImageChange}
-          className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
+          label="Chọn ảnh stego"
+          onFileSelected={handleImageChange}
         />
         {imagePreview && (
           <div className="mt-4">
@@ -60,21 +57,23 @@ export default function ExtractTab() {
       </div>
 
       {/* Khóa bảo mật */}
-      <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-        <label className="block text-sm font-medium text-gray-700 mb-2">
-          Khóa bảo mật
-        </label>
-        <input
-          type="text"
-          value={secretKey}
-          onChange={(e) => setSecretKey(e.target.value)}
-          className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-          placeholder="Để trống nếu dùng khóa tự sinh từ ảnh"
-        />
-        <p className="text-xs text-gray-400 mt-1">
-          Nhập khóa nếu ảnh được giấu bằng khóa tùy chỉnh, ngược lại để trống
-        </p>
-      </div>
+      {image && (
+        <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            Khóa bảo mật
+          </label>
+          <input
+            type="text"
+            value={secretKey}
+            onChange={(e) => setSecretKey(e.target.value)}
+            className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            placeholder="Để trống nếu dùng khóa tự sinh từ ảnh"
+          />
+          <p className="text-xs text-gray-400 mt-1">
+            Nhập khóa nếu ảnh được giấu bằng khóa tùy chỉnh, ngược lại để trống
+          </p>
+        </div>
+      )}
 
       {/* Button */}
       <button

@@ -111,7 +111,27 @@ function calculateMsePsnr(
   return { mse, psnr }
 }
 
-function loadImage(file: File): Promise<HTMLImageElement> {
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+async function sanitizePng(file: File): Promise<Blob> {
+  const buf = new Uint8Array(await file.arrayBuffer())
+  const isPng = buf.length >= 8 && PNG_SIGNATURE.every((b, i) => buf[i] === b)
+  if (!isPng) return file
+
+  const keep = new Set(['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'])
+  const parts: BlobPart[] = [new Uint8Array(buf.subarray(0, 8))]
+  let pos = 8
+  while (pos < buf.length) {
+    const len = (buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]
+    const type = String.fromCharCode(buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7])
+    const chunk = new Uint8Array(buf.subarray(pos, pos + 12 + len))
+    if (keep.has(type)) parts.push(chunk)
+    pos += 12 + len
+  }
+  return new Blob(parts, { type: 'image/png' })
+}
+
+async function loadImage(file: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()
     img.onload = () => resolve(img)
@@ -198,6 +218,10 @@ export default function AnalyticsTab() {
     setCoverPreview(URL.createObjectURL(file))
     setMetrics(null)
     setError(null)
+    sanitizePng(file).then((clean) => {
+      setCoverFile(clean as File)
+      setCoverPreview(URL.createObjectURL(clean))
+    })
   }
 
   function handleStegoChange(file: File) {
@@ -205,6 +229,10 @@ export default function AnalyticsTab() {
     setStegoPreview(URL.createObjectURL(file))
     setMetrics(null)
     setError(null)
+    sanitizePng(file).then((clean) => {
+      setStegoFile(clean as File)
+      setStegoPreview(URL.createObjectURL(clean))
+    })
   }
 
   return (

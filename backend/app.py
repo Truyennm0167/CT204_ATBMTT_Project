@@ -1,6 +1,7 @@
 import math
 import os
 import tempfile
+import time
 from typing import Optional
 
 import base64
@@ -121,9 +122,129 @@ def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool,
     return b"\x00" + secret_bytes, False, raw_size, raw_size
 
 
+def _compute_capacity(height: int, width: int, channels: int) -> dict:
+    """
+    Tính sức chứa giấu tin tối đa cho ảnh cover.
+
+    Layout pixel (sau 32 byte header):
+      - Secret Zone 25% → nơi giấu tin mật
+      - Decoy  Zone 25% → nơi giấu decoy data
+      - Free   Zone 50% → giữ nguyên
+
+    Mỗi byte vị trí trong flat array chứa 1 bit LSB.
+    Dung lượng tối đa (payload bytes) = secret_zone_pixels // 8.
+    """
+    total_pixels = height * width * channels  # flat byte positions
+    available = max(0, total_pixels - 32)
+    secret_zone_pixels = available // 4
+    decoy_zone_pixels = available // 4
+    max_payload_bytes = secret_zone_pixels // 8
+    return {
+        "width": width,
+        "height": height,
+        "channels": channels,
+        "total_pixels": total_pixels,
+        "header_bytes": 32,
+        "secret_zone_pixels": secret_zone_pixels,
+        "decoy_zone_pixels": decoy_zone_pixels,
+        "max_payload_bytes": max_payload_bytes,
+    }
+
+
+def _build_zone_overlay(
+    height: int,
+    width: int,
+    channels: int,
+    header_indices,
+    secret_indices,
+    decoy_indices,
+    target_max_side: int = 1000,
+) -> str:
+    """
+    Tạo ảnh RGBA overlay thể hiện vị trí các vùng đã giấu tin:
+      - Header  : màu Xanh dương (vùng đầu 32 byte)
+      - Secret  : màu Đen  (phân tán theo Multi-segment trong Secret Zone 25%)
+      - Decoy   : màu Đỏ   (Decoy Zone 25%)
+      - Free    : trong suốt (Free Zone 50%)
+
+    Returns: data URL PNG đã được scale nhỏ để giữ dung lượng phản hồi hợp lý.
+    """
+    total_pixels = height * width * channels
+    labels = np.zeros(total_pixels, dtype=np.uint8)
+    labels[header_indices] = 1
+    labels[secret_indices] = 2
+    labels[decoy_indices] = 3
+
+    per_pixel = labels.reshape(height, width, channels).max(axis=2)
+
+    scale = target_max_side / max(width, height)
+    if scale < 1.0:
+        per_pixel = cv2.resize(
+            per_pixel,
+            (max(1, int(width * scale)), max(1, int(height * scale))),
+            interpolation=cv2.INTER_NEAREST,
+        )
+
+    h, w = per_pixel.shape
+    rgba = np.zeros((h, w, 4), dtype=np.uint8)
+    rgba[per_pixel == 1] = (0, 120, 255, 200)    # Header — xanh dương
+    rgba[per_pixel == 2] = (0, 0, 0, 200)        # Secret — đen
+    rgba[per_pixel == 3] = (255, 30, 30, 200)    # Decoy  — đỏ
+
+    ok, buf = cv2.imencode(".png", rgba)
+    if not ok:
+        return None
+    return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("utf-8")
+
+
 # ════════════════════════════════════════════════════════════════════════════
 # Endpoints
 # ════════════════════════════════════════════════════════════════════════════
+
+@app.post("/api/capacity", summary="Kiểm tra sức chứa giấu tin tối đa của ảnh cover")
+async def check_capacity(
+    image: UploadFile = File(..., description="Ảnh bìa (Cover Image) PNG/JPG"),
+):
+    """
+    Trả về số byte tối đa có thể giấu trên ảnh cover
+    dựa trên phân vùng Secret Zone 25%.
+    """
+    cover_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
+            tf.write(await image.read())
+            cover_path = tf.name
+
+        img = cv2.imread(cover_path)
+        if img is None:
+            raise HTTPException(status_code=400, detail="Không đọc được ảnh cover.")
+
+        height, width, channels = img.shape
+        capacity = _compute_capacity(height, width, channels)
+        key_info = get_key_info(cover_path)
+
+        return JSONResponse(content={
+            "status": "success",
+            "capacity": capacity,
+            "key_info": {
+                "derived_from_image": True,
+                "key_length_bytes": key_info["key_length_bytes"],
+                "aes_mode": key_info["aes_mode"],
+                "mask_value": key_info["mask_value"],
+            },
+        })
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi hệ thống: {str(e)}")
+    finally:
+        if cover_path and os.path.exists(cover_path):
+            try:
+                os.remove(cover_path)
+            except OSError:
+                pass
+
 
 @app.post("/api/embed", summary="Nhúng tin mật vào ảnh (Encryption & Steganography)")
 async def embed_message(
@@ -143,6 +264,7 @@ async def embed_message(
     cover_path = stego_path = None
     try:
         # 1. Lưu ảnh tạm
+        t_start = time.perf_counter()
         with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
             tf.write(await image.read())
             cover_path = tf.name
@@ -157,6 +279,8 @@ async def embed_message(
             key_bytes = extract_key_from_image(cover_path)
 
         key_info = get_key_info(cover_path)
+        height, width, channels = key_info["height"], key_info["width"], key_info["channels"]
+        capacity = _compute_capacity(height, width, channels)
 
         # 3. Xây dựng payload
         if mode == "original":
@@ -185,24 +309,49 @@ async def embed_message(
         cover_weight    = calculate_image_weight(cover_path)
         stego_weight    = calculate_image_weight(stego_path)
 
-        # 8. Đọc ảnh Stego → Base64
+        # 8. Overlay vị trí giấu tin (Header/Secret/Decoy/Free zone)
+        overlay_image = _build_zone_overlay(
+            height, width, channels,
+            segment_info["header_indices"],
+            segment_info["secret_indices"],
+            segment_info["decoy_indices"],
+        )
+
+        # 9. Đọc ảnh Stego → Base64
         with open(stego_path, "rb") as f:
             stego_base64 = base64.b64encode(f.read()).decode("utf-8")
+
+        processing_time_ms = round((time.perf_counter() - t_start) * 1000, 2)
+        compression_ratio = (raw_size / compressed_size) if compressed_size > 0 else None
 
         return JSONResponse(content={
             "status": "success",
             "message": "Giấu tin thành công!",
             "mode": mode,
+            "processing_time_ms": processing_time_ms,
             "key_info": {
                 "derived_from_image": not bool(secret_key),
                 "key_length_bytes": key_info["key_length_bytes"],
                 "aes_mode": key_info["aes_mode"],
                 "mask_value": key_info["mask_value"],
+                "key_hex": key_bytes.hex(),
             },
+            "capacity": capacity,
             "compression": {
                 "used_huffman": used_huffman,
                 "raw_bytes": raw_size,
                 "payload_bytes": compressed_size,
+                "compression_ratio": (
+                    round(compression_ratio, 4) if used_huffman and compression_ratio else None
+                ),
+            },
+            "payload": {
+                "message_bits": raw_size * 8,
+                "message_bytes": raw_size,
+                "compressed_bytes": compressed_size if used_huffman else None,
+                "compression_ratio": (
+                    round(compression_ratio, 4) if used_huffman and compression_ratio else None
+                ),
             },
             "steganography": {
                 "num_segments": segment_info["num_segments"],
@@ -224,6 +373,7 @@ async def embed_message(
                     "weight": stego_weight,
                 },
             },
+            "overlay_image_base64": overlay_image,
             "stego_image_base64": f"data:image/png;base64,{stego_base64}",
         })
 
@@ -266,6 +416,7 @@ async def extract_message(
     stego_path = cover_path = None
     try:
         # Lưu ảnh Stego tạm
+        t_start = time.perf_counter()
         with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
             tf.write(await stego_image.read())
             stego_path = tf.name
@@ -318,10 +469,13 @@ async def extract_message(
         stego_histogram = calculate_histogram(stego_path)
         stego_weight    = calculate_image_weight(stego_path)
 
+        extraction_time_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
         response_data = {
             "status": "success",
             "message": "Giải mã thành công!",
             "secret_text": final_text,
+            "extraction_time_ms": extraction_time_ms,
             "image_analysis": {
                 "stego": {
                     "histogram": stego_histogram,

@@ -208,8 +208,10 @@ class LSBSteganography:
         len_bits = f"{data_len:032b}"
         for i in range(self.HEADER_PIXELS):
             flat_img[i] = (flat_img[i] & 0xFE) | int(len_bits[i])
+        header_indices = np.arange(self.HEADER_PIXELS, dtype=np.int64)
 
         # ── Bước 2: Nhúng Tin mật (multi-segment, Logistic Map scatter) ──
+        secret_indices = []
         for seg_idx in range(num_segments):
             bit_start, bit_end = bit_bounds[seg_idx]
             zone_start, zone_size = zone_bounds[seg_idx]
@@ -223,6 +225,11 @@ class LSBSteganography:
                 flat_img[pixel_idx] = (
                     (flat_img[pixel_idx] & 0xFE) | int(seg_bits[bit_idx])
                 )
+            secret_indices.append(indices)
+        if secret_indices:
+            secret_indices = np.concatenate(secret_indices)
+        else:
+            secret_indices = np.array([], dtype=np.int64)
 
         # ── Bước 3: Nhúng Decoy Data vào Decoy Zone ─────────────────────
         # Decoy Zone (25%) luôn được DỰ TRỮ (không bao giờ đụng vào bởi extract).
@@ -231,6 +238,7 @@ class LSBSteganography:
         #   (attacker thấy dữ liệu scatter ở cả Secret Zone và Decoy Zone)
         # write_decoy=False: Decoy Zone giữ nguyên pixel ảnh gốc
         #   → PSNR cao hơn, gần với kết quả bài báo gốc (~80 dB)
+        decoy_indices = np.array([], dtype=np.int64)
         if write_decoy:
             decoy_bits    = self._generate_decoy_bits(data_len)
             decoy_indices = self._generate_logistic_map_indices(
@@ -253,6 +261,9 @@ class LSBSteganography:
             "decoy_zone_start": int(decoy_zone_start),
             "decoy_zone_pixels": int(decoy_zone_pixels),
             "capacity_usage_pct": round(data_len / secret_zone_pixels * 100, 2),
+            "header_indices": header_indices,
+            "secret_indices": secret_indices,
+            "decoy_indices": decoy_indices,
         }
 
     def extract(self, image_path: str) -> bytes:

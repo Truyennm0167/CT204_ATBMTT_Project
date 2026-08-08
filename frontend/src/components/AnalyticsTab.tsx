@@ -1,9 +1,17 @@
-import { useRef, useEffect, useState, type ChangeEvent } from 'react'
+import { useRef, useEffect, useState, useCallback, type ChangeEvent } from 'react'
+import type { AnalysisPair } from '../App'
 
 interface HistogramData {
   r: number[]
   g: number[]
   b: number[]
+}
+
+interface CoverStego {
+  coverFile: File | null
+  stegoFile: File | null
+  coverPreview: string | null
+  stegoPreview: string | null
 }
 
 function computeHistogram(imageData: ImageData): HistogramData {
@@ -18,77 +26,73 @@ function computeHistogram(imageData: ImageData): HistogramData {
   return { r, g, b }
 }
 
-function drawHistogram(
+/** Vẽ 2 histogram chồng lên nhau: cover (màu nhạt) + stego (màu đậm). */
+function drawCombinedHistogram(
   canvas: HTMLCanvasElement,
-  data: HistogramData,
-  label: string,
+  cover: HistogramData,
+  stego: HistogramData,
+  channel: 'r' | 'g' | 'b',
   maxVal: number
 ) {
   const ctx = canvas.getContext('2d')!
   const w = canvas.width
   const h = canvas.height
-  const colors: [string, string][] = [
-    ['#ef4444', '#fecaca'],
-    ['#22c55e', '#bbf7d0'],
-    ['#3b82f6', '#bfdbfe'],
-  ]
-  const labels = ['Red', 'Green', 'Blue']
-
   ctx.clearRect(0, 0, w, h)
 
-  const pad = { top: 20, bottom: 24, left: 8, right: 8 }
+  const palette: Record<'r' | 'g' | 'b', { dark: string; light: string; label: string }> = {
+    r: { dark: '#ef4444', light: '#fecaca', label: 'Red' },
+    g: { dark: '#16a34a', light: '#bbf7d0', label: 'Green' },
+    b: { dark: '#2563eb', light: '#93c5fd', label: 'Blue' },
+  }
+  const { dark, light, label } = palette[channel]
+
+  const pad = { top: 22, bottom: 22, left: 10, right: 10 }
   const chartH = h - pad.top - pad.bottom
   const chartW = w - pad.left - pad.right
 
   // Title
-  ctx.fillStyle = '#374151'
+  ctx.fillStyle = '#94a3b8'
   ctx.font = 'bold 12px sans-serif'
   ctx.textAlign = 'center'
-  ctx.fillText(label, w / 2, 14)
+  ctx.fillText(`${label} — Cover (nhạt) + Stego (đậm)`, w / 2, 14)
 
-  // Y axis label
-  ctx.save()
-  ctx.translate(12, pad.top + chartH / 2)
-  ctx.rotate(-Math.PI / 2)
-  ctx.fillStyle = '#9ca3af'
-  ctx.font = '10px sans-serif'
-  ctx.textAlign = 'center'
-  ctx.fillText('Frequency', 0, 0)
-  ctx.restore()
-
-  const channels = [data.r, data.g, data.b]
   const barW = chartW / 256
-  for (let ci = 0; ci < 3; ci++) {
-    ctx.fillStyle = colors[ci][0]
-    ctx.globalAlpha = 0.7
+  const draw = (data: number[], color: string, alpha: number) => {
+    ctx.fillStyle = color
+    ctx.globalAlpha = alpha
     for (let i = 0; i < 256; i++) {
-      const barH = (channels[ci][i] / maxVal) * chartH
-      const x = pad.left + i * barW + 1
+      const barH = (data[i] / maxVal) * chartH
+      if (barH <= 0) continue
+      const x = pad.left + i * barW + 0.5
       const y = pad.top + chartH - barH
       ctx.fillRect(x, y, Math.max(1, barW - 1), barH)
     }
     ctx.globalAlpha = 1
   }
 
-  // X axis labels
-  ctx.fillStyle = '#9ca3af'
+  draw(cover[channel], light, 0.45)
+  draw(stego[channel], dark, 0.8)
+
+  // X axis
+  ctx.fillStyle = '#64748b'
   ctx.font = '9px sans-serif'
   ctx.textAlign = 'center'
-  ctx.fillText('0', pad.left, h - 6)
-  ctx.fillText('255', pad.left + chartW, h - 6)
-  ctx.fillText('Pixel value', pad.left + chartW / 2, h - 6)
+  ctx.fillText('0', pad.left, h - 7)
+  ctx.fillText('255', pad.left + chartW, h - 7)
+  ctx.fillText('Pixel value', pad.left + chartW / 2, h - 7)
 
   // Legend
-  const legendY = pad.top - 2
-  for (let ci = 0; ci < 3; ci++) {
-    const lx = pad.left + chartW - 140 + ci * 50
-    ctx.fillStyle = colors[ci][0]
-    ctx.fillRect(lx, legendY, 10, 10)
-    ctx.fillStyle = '#6b7280'
-    ctx.font = '9px sans-serif'
-    ctx.textAlign = 'left'
-    ctx.fillText(labels[ci], lx + 13, legendY + 9)
-  }
+  const ly = pad.top - 2
+  ctx.fillStyle = light
+  ctx.fillRect(w - 130, ly, 10, 10)
+  ctx.fillStyle = '#94a3b8'
+  ctx.font = '9px sans-serif'
+  ctx.textAlign = 'left'
+  ctx.fillText('Cover', w - 116, ly + 9)
+  ctx.fillStyle = dark
+  ctx.fillRect(w - 70, ly, 10, 10)
+  ctx.fillStyle = '#94a3b8'
+  ctx.fillText('Stego', w - 56, ly + 9)
 }
 
 function calculateMsePsnr(
@@ -110,36 +114,79 @@ function calculateMsePsnr(
   return { mse, psnr }
 }
 
-function loadImage(file: File): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    img.onload = () => resolve(img)
-    img.onerror = reject
-    img.src = URL.createObjectURL(file)
-  })
+type RawImage = ImageBitmap | HTMLImageElement
+
+/**
+ * Đọc ảnh về dữ liệu pixel THÔ, không áp dụng color management
+ * (gAMA/ICC profile). Browser mặc định hiệu chỉnh màu sắc khi decode qua
+ * <img>, làm pixel bị biến đổi → MSE/PSNR so với ảnh stego bị sai.
+ * `colorSpaceConversion: 'none'` giữ nguyên giá trị gốc như file.
+ */
+async function loadImage(file: File): Promise<RawImage> {
+  try {
+    return await createImageBitmap(file, { colorSpaceConversion: 'none' })
+  } catch {
+    // Fallback cho trình duyệt cũ không hỗ trợ tùy chọn này
+    return new Promise((resolve, reject) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = reject
+      img.src = URL.createObjectURL(file)
+    })
+  }
 }
 
-function imageToData(img: HTMLImageElement): ImageData {
+function imageToData(img: RawImage): ImageData {
   const c = document.createElement('canvas')
   c.width = img.width
   c.height = img.height
   const ctx = c.getContext('2d')!
+  ctx.imageSmoothingEnabled = false
   ctx.drawImage(img, 0, 0)
   return ctx.getImageData(0, 0, img.width, img.height)
 }
 
-const CANVAS_SIZE = { w: 400, h: 200 }
+const CANVAS_SIZE = { w: 420, h: 220 }
 
-export default function AnalyticsTab() {
-  const [coverFile, setCoverFile] = useState<File | null>(null)
-  const [stegoFile, setStegoFile] = useState<File | null>(null)
-  const [coverPreview, setCoverPreview] = useState<string | null>(null)
-  const [stegoPreview, setStegoPreview] = useState<string | null>(null)
+interface AnalyticsTabProps {
+  initialPair?: AnalysisPair | null
+}
+
+export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
+  const [files, setFiles] = useState<CoverStego>({
+    coverFile: null,
+    stegoFile: null,
+    coverPreview: null,
+    stegoPreview: null,
+  })
   const [metrics, setMetrics] = useState<{ mse: number; psnr: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loupeZoom, setLoupeZoom] = useState(4)
+  const [loupePos, setLoupePos] = useState<{ x: number; y: number } | null>(null)
 
   const coverCanvasRef = useRef<HTMLCanvasElement>(null)
-  const stegoCanvasRef = useRef<HTMLCanvasElement>(null)
+  const greenCanvasRef = useRef<HTMLCanvasElement>(null)
+  const blueCanvasRef = useRef<HTMLCanvasElement>(null)
+  const coverLoupeRef = useRef<HTMLCanvasElement>(null)
+  const stegoLoupeRef = useRef<HTMLCanvasElement>(null)
+  const loupeRaf = useRef<number | null>(null)
+
+  const { coverFile, stegoFile, coverPreview, stegoPreview } = files
+
+  // Nhận cặp ảnh từ tab Giấu tin (nút "Phân tích ngay")
+  useEffect(() => {
+    if (initialPair?.coverFile && initialPair?.stegoFile) {
+      setFiles({
+        coverFile: initialPair.coverFile,
+        stegoFile: initialPair.stegoFile,
+        coverPreview: URL.createObjectURL(initialPair.coverFile),
+        stegoPreview: URL.createObjectURL(initialPair.stegoFile),
+      })
+      setMetrics(null)
+      setError(null)
+      setLoupePos(null)
+    }
+  }, [initialPair])
 
   async function analyze() {
     if (!coverFile || !stegoFile) return
@@ -173,10 +220,13 @@ export default function AnalyticsTab() {
       const maxVal = Math.max(...allValues, 1)
 
       if (coverCanvasRef.current) {
-        drawHistogram(coverCanvasRef.current, histCover, 'Cover Image', maxVal)
+        drawCombinedHistogram(coverCanvasRef.current, histCover, histStego, 'r', maxVal)
       }
-      if (stegoCanvasRef.current) {
-        drawHistogram(stegoCanvasRef.current, histStego, 'Stego Image', maxVal)
+      if (greenCanvasRef.current) {
+        drawCombinedHistogram(greenCanvasRef.current, histCover, histStego, 'g', maxVal)
+      }
+      if (blueCanvasRef.current) {
+        drawCombinedHistogram(blueCanvasRef.current, histCover, histStego, 'b', maxVal)
       }
 
       const m = calculateMsePsnr(coverData, stegoData)
@@ -195,133 +245,288 @@ export default function AnalyticsTab() {
   function handleCoverChange(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
     if (f) {
-      setCoverFile(f)
-      setCoverPreview(URL.createObjectURL(f))
+      setFiles((prev) => ({
+        ...prev,
+        coverFile: f,
+        coverPreview: URL.createObjectURL(f),
+      }))
       setMetrics(null)
       setError(null)
+      setLoupePos(null)
     }
   }
 
   function handleStegoChange(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0]
     if (f) {
-      setStegoFile(f)
-      setStegoPreview(URL.createObjectURL(f))
+      setFiles((prev) => ({
+        ...prev,
+        stegoFile: f,
+        stegoPreview: URL.createObjectURL(f),
+      }))
       setMetrics(null)
       setError(null)
+      setLoupePos(null)
     }
   }
 
+  /** Vẽ 2 kính lúp đồng thời trên Cover và Stego tại cùng tọa độ ảnh gốc. */
+  const drawLoupePair = useCallback(
+    (nat: { x: number; y: number }) => {
+      const coverCanvas = coverLoupeRef.current
+      const stegoCanvas = stegoLoupeRef.current
+      const coverImg = document.getElementById('analytics-cover-img') as HTMLImageElement | null
+      const stegoImg = document.getElementById('analytics-stego-img') as HTMLImageElement | null
+      if (!coverCanvas || !stegoCanvas || !coverImg || !stegoImg || !coverImg.naturalWidth) return
+
+      const LOUPE = 200
+      const sw = LOUPE / loupeZoom
+      const sh = LOUPE / loupeZoom
+
+      const drawOne = (canvas: HTMLCanvasElement, img: HTMLImageElement) => {
+        canvas.width = LOUPE
+        canvas.height = LOUPE
+        const ctx = canvas.getContext('2d')!
+        ctx.clearRect(0, 0, LOUPE, LOUPE)
+        ctx.beginPath()
+        ctx.arc(LOUPE / 2, LOUPE / 2, LOUPE / 2, 0, Math.PI * 2)
+        ctx.clip()
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(img, nat.x - sw / 2, nat.y - sh / 2, sw, sh, 0, 0, LOUPE, LOUPE)
+      }
+
+      drawOne(coverCanvas, coverImg)
+      drawOne(stegoCanvas, stegoImg)
+    },
+    [loupeZoom]
+  )
+
+  function handleCoverMouseMove(e: React.MouseEvent) {
+    const container = e.currentTarget as HTMLDivElement
+    const rect = container.getBoundingClientRect()
+    const img = document.getElementById('analytics-cover-img') as HTMLImageElement | null
+    if (!img?.naturalWidth) return
+
+    // Quy đổi tọa độ chuột (container) → tọa độ ảnh gốc (object-contain letterbox)
+    const displayRatio = rect.width / rect.height
+    const naturalRatio = img.naturalWidth / img.naturalHeight
+    let offsetX = 0
+    let offsetY = 0
+    let drawW = rect.width
+    let drawH = rect.height
+    if (displayRatio > naturalRatio) {
+      drawW = rect.height * naturalRatio
+      offsetX = (rect.width - drawW) / 2
+    } else {
+      drawH = rect.width / naturalRatio
+      offsetY = (rect.height - drawH) / 2
+    }
+
+    const relX = (e.clientX - rect.left - offsetX) / drawW
+    const relY = (e.clientY - rect.top - offsetY) / drawH
+    if (relX < 0 || relX > 1 || relY < 0 || relY > 1) {
+      setLoupePos(null)
+      return
+    }
+
+    const nat = {
+      x: relX * img.naturalWidth,
+      y: relY * img.naturalHeight,
+    }
+    // Vị trí hiển thị trong container (px) dùng để đặt kính lúp
+    setLoupePos({ x: offsetX + relX * drawW, y: offsetY + relY * drawH })
+    if (loupeRaf.current !== null) cancelAnimationFrame(loupeRaf.current)
+    loupeRaf.current = requestAnimationFrame(() => drawLoupePair(nat))
+  }
+
+  function handleCoverMouseLeave() {
+    setLoupePos(null)
+  }
+
+  const LOUPE = 200
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {initialPair?.source && (
+        <div className="glass p-3 text-xs text-cyber-cyan border-cyan-500/40 flex items-center gap-2">
+          <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          Đã chuyển ảnh từ tab Giấu tin: <span className="mono">{initialPair.source}</span>
+        </div>
+      )}
+
       {/* Upload 2 ảnh */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-          <label className="block text-sm font-medium text-gray-700 mb-2">
-            Ảnh gốc (Cover Image)
-          </label>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="glass p-5">
+          <p className="panel-title mb-3">Ảnh gốc (Cover Image)</p>
           <input
             type="file"
             accept="image/png,image/jpeg,image/jpg"
             onChange={handleCoverChange}
-            className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
+            className="file-cyber"
           />
           {coverPreview && (
-            <img
-              src={coverPreview}
-              alt="Cover"
-              className="mt-3 w-full rounded-lg border border-gray-200 max-h-48 object-contain"
-            />
+            <div
+              className="relative mt-3 rounded-lg overflow-hidden border border-cyber-blue/20 cursor-crosshair"
+              onMouseMove={handleCoverMouseMove}
+              onMouseLeave={handleCoverMouseLeave}
+            >
+              <img
+                id="analytics-cover-img"
+                src={coverPreview}
+                alt="Cover"
+                className="w-full object-contain max-h-56"
+                draggable={false}
+              />
+              {loupePos && (
+                <canvas
+                  ref={coverLoupeRef}
+                  width={LOUPE}
+                  height={LOUPE}
+                  className="absolute rounded-full border-2 border-cyber-cyan pointer-events-none"
+                  style={{
+                    left: loupePos.x,
+                    top: loupePos.y,
+                    width: LOUPE,
+                    height: LOUPE,
+                    transform: 'translate(-50%, -50%)',
+                    boxShadow: '0 0 24px rgba(0,0,0,0.6), 0 0 0 3px rgba(34,211,238,0.25)',
+                  }}
+                />
+              )}
+            </div>
           )}
         </div>
 
-        <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-          <label className="block text-sm font-medium text-gray-700 mb-2">
-            Ảnh sau giấu tin (Stego Image)
-          </label>
+        <div className="glass p-5">
+          <p className="panel-title mb-3">Ảnh sau giấu tin (Stego Image)</p>
           <input
             type="file"
             accept="image/png"
             onChange={handleStegoChange}
-            className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 cursor-pointer"
+            className="file-cyber"
           />
           {stegoPreview && (
-            <img
-              src={stegoPreview}
-              alt="Stego"
-              className="mt-3 w-full rounded-lg border border-gray-200 max-h-48 object-contain"
-            />
+            <div className="relative mt-3 rounded-lg overflow-hidden border border-cyber-blue/20">
+              <img
+                id="analytics-stego-img"
+                src={stegoPreview}
+                alt="Stego"
+                className="w-full object-contain max-h-56"
+                draggable={false}
+              />
+              {loupePos && (
+                <canvas
+                  ref={stegoLoupeRef}
+                  width={LOUPE}
+                  height={LOUPE}
+                  className="absolute rounded-full border-2 border-emerald-400 pointer-events-none"
+                  style={{
+                    left: loupePos.x,
+                    top: loupePos.y,
+                    width: LOUPE,
+                    height: LOUPE,
+                    transform: 'translate(-50%, -50%)',
+                    boxShadow: '0 0 24px rgba(0,0,0,0.6), 0 0 0 3px rgba(52,211,153,0.25)',
+                  }}
+                />
+              )}
+            </div>
           )}
         </div>
       </div>
 
+      {/* Side-by-Side Loupe */}
+      {(coverPreview || stegoPreview) && (
+        <div className="glass p-5">
+          <p className="panel-title mb-3">
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <circle cx="11" cy="11" r="7" strokeWidth="2" />
+              <path strokeLinecap="round" strokeWidth="2" d="M20 20l-3.5-3.5" />
+            </svg>
+            Side-by-Side Loupe
+          </p>
+          <p className="text-xs text-slate-500 mb-3">
+            Di chuột lên ảnh Cover — kính lúp sẽ hiện đồng thời trên cả hai ảnh tại cùng tọa độ.
+            Bạn sẽ thấy 2 vùng zoom giống hệt nhau, chứng minh mắt thường khó phát hiện sự khác biệt.
+          </p>
+          <div className="flex items-center gap-3 max-w-md">
+            <span className="text-xs text-slate-500">1×</span>
+            <input
+              type="range"
+              min="2"
+              max="12"
+              step="0.5"
+              value={loupeZoom}
+              onChange={(e) => setLoupeZoom(Number(e.target.value))}
+              className="slider-cyber"
+            />
+            <span className="text-xs text-slate-500">{loupeZoom}×</span>
+          </div>
+        </div>
+      )}
+
       {(!coverFile || !stegoFile) && (
-        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 text-yellow-700 text-sm text-center">
+        <div className="glass p-4 text-amber-300 text-sm text-center border-amber-500/30 bg-amber-500/5">
           Vui lòng tải lên cả ảnh gốc và ảnh stego để phân tích
         </div>
       )}
 
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-red-700 text-sm">
+        <div className="glass p-4 text-rose-300 text-sm border-rose-500/30 bg-rose-500/5">
           {error}
         </div>
       )}
 
-      {/* Biểu đồ Histogram */}
+      {/* Biểu đồ Histogram kết hợp */}
       {coverFile && stegoFile && (
         <>
-          <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-            <h3 className="text-sm font-medium text-gray-700 mb-4 text-center">
-              Biểu đồ Histogram RGB
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="glass p-5">
+            <p className="panel-title mb-1">Biểu đồ Histogram kết hợp</p>
+            <p className="text-xs text-slate-500 mb-4">
+              2 histogram của Cover và Stego được chồng lên cùng một biểu đồ — màu nhạt là Cover, màu đậm là Stego.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <canvas
-                  ref={coverCanvasRef}
-                  width={CANVAS_SIZE.w}
-                  height={CANVAS_SIZE.h}
-                  className="w-full border border-gray-200 rounded-lg"
-                />
+                <canvas ref={coverCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
               </div>
               <div>
-                <canvas
-                  ref={stegoCanvasRef}
-                  width={CANVAS_SIZE.w}
-                  height={CANVAS_SIZE.h}
-                  className="w-full border border-gray-200 rounded-lg"
-                />
+                <canvas ref={greenCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
+              </div>
+              <div>
+                <canvas ref={blueCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
               </div>
             </div>
           </div>
 
           {/* Metrics */}
           {metrics && (
-            <div className="bg-white rounded-xl shadow-md p-6 border border-gray-200">
-              <h3 className="text-sm font-medium text-gray-700 mb-4">
-                Chỉ số đánh giá
-              </h3>
+            <div className="glass p-5">
+              <p className="panel-title mb-3">Chỉ số đánh giá</p>
               <div className="grid grid-cols-2 gap-4">
-                <div className="bg-blue-50 rounded-lg p-4 text-center">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">MSE</p>
-                  <p className="text-2xl font-bold text-blue-700">
+                <div className="glass-pill rounded-lg p-4 text-center">
+                  <p className="text-xs text-slate-500 uppercase tracking-wide">MSE</p>
+                  <p className="text-2xl font-bold mono text-sky-400">
                     {metrics.mse.toFixed(6)}
                   </p>
                 </div>
-                <div className="bg-green-50 rounded-lg p-4 text-center">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">PSNR</p>
-                  <p className="text-2xl font-bold text-green-700">
+                <div className="glass-pill rounded-lg p-4 text-center">
+                  <p className="text-xs text-slate-500 uppercase tracking-wide">PSNR</p>
+                  <p className="text-2xl font-bold mono text-emerald-400">
                     {metrics.psnr === Infinity ? '∞' : `${metrics.psnr.toFixed(2)} dB`}
                   </p>
                 </div>
               </div>
-              <p className="text-xs text-gray-400 mt-3 text-center">
+              <p className="text-xs text-slate-400 mt-3 text-center">
                 {metrics.psnr === Infinity
-                  ? '✅ Hai ảnh giống hệt nhau (MSE = 0)'
+                  ? '✓ Hai ảnh giống hệt nhau (MSE = 0)'
                   : metrics.psnr > 40
-                  ? '✅ Chất lượng tốt, mắt thường khó phát hiện'
+                  ? '✓ Chất lượng tốt, mắt thường khó phát hiện'
                   : metrics.psnr > 30
-                  ? '⚠️ Chấp nhận được, có thể thấy nhiễu nhẹ'
-                  : '❌ Chất lượng kém, dễ bị phát hiện'}
+                  ? '⚠ Chấp nhận được, có thể thấy nhiễu nhẹ'
+                  : '✗ Chất lượng kém, dễ bị phát hiện'}
               </p>
             </div>
           )}

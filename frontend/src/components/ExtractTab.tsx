@@ -11,8 +11,16 @@ const EXTRACT_STEPS = [
   { id: 'done', label: 'Done', icon: <DoneIcon /> },
 ]
 
+/** Chuẩn hóa trước khi so sánh: bỏ khoảng trắng 2 đầu, đồng bộ xuống dòng
+ * (CRLF/CR → LF) để cùng 1 nội dung copy-paste không bị lệch vì ký tự dòng mới. */
+function normalizeText(s: string): string {
+  return s.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+}
+
 /** So sánh hai chuỗi — trả về tỷ lệ tương đồng (0..1) theo Levenshtein. */
 function similarity(a: string, b: string): number {
+  a = normalizeText(a)
+  b = normalizeText(b)
   if (a === b) return 1
   if (!a.length || !b.length) return 0
   const s = a.length <= b.length ? [a, b] : [b, a]
@@ -43,6 +51,7 @@ export default function ExtractTab() {
   // Stepper state
   const [activeStep, setActiveStep] = useState(-1)
   const [completedStep, setCompletedStep] = useState(-1)
+  const [progressPct, setProgressPct] = useState(0)
   const stepperTimers = useRef<number[]>([])
 
   // Text comparison
@@ -50,7 +59,7 @@ export default function ExtractTab() {
   const [compareResult, setCompareResult] = useState<{ pct: number; verdict: string } | null>(null)
 
   useEffect(() => {
-    return () => stepperTimers.current.forEach(clearTimeout)
+    return () => stepperTimers.current.forEach((id) => window.clearInterval(id))
   }, [])
 
   function handleImage(file: File) {
@@ -60,10 +69,12 @@ export default function ExtractTab() {
     setError(null)
     setCompareText('')
     setCompareResult(null)
-    stepperTimers.current.forEach(clearTimeout)
+    stepperTimers.current.forEach((id) => window.clearInterval(id))
     stepperTimers.current = []
-    setActiveStep(-1)
-    setCompletedStep(-1)
+    // Đánh dấu bước "Upload" đã hoàn thành khi chọn/drop ảnh.
+    setActiveStep(0)
+    setCompletedStep(0)
+    setProgressPct(0)
   }
 
   function handleImageChange(e: ChangeEvent<HTMLInputElement>) {
@@ -78,6 +89,9 @@ export default function ExtractTab() {
     if (file) handleImage(file)
   }
 
+  /** Thời gian tối thiểu hiển thị trạng thái "đang xử lý" để tiến độ luôn được thấy rõ. */
+  const MIN_PROCESSING_MS = 1200
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (!image) return
@@ -87,29 +101,34 @@ export default function ExtractTab() {
     setResult(null)
     setCompareResult(null)
 
+    setProgressPct(5)
     setCompletedStep(0)
     setActiveStep(1)
-    const steps = [
-      { at: 300, active: 2, completed: 1 },
-      { at: 700, active: 3, completed: 2 },
-    ]
-    steps.forEach(({ at, active, completed }) => {
-      stepperTimers.current.push(
-        window.setTimeout(() => {
-          setActiveStep(active)
-          setCompletedStep(completed)
-        }, at)
-      )
-    })
+
+    // Tiến độ chạy theo thời gian thực (elapsed) — không bị clear sớm khi API nhanh.
+    const start = Date.now()
+    const iv = window.setInterval(() => {
+      const elapsed = Date.now() - start
+      setActiveStep(elapsed >= 600 ? 2 : 1) // Decrypt at 600ms
+      setCompletedStep(elapsed >= 600 ? 1 : 0)
+      setProgressPct(Math.min(92, Math.round((elapsed / 2500) * 100)))
+    }, 200)
+    stepperTimers.current.push(iv)
 
     try {
       const res = await extractImage(image, secretKey || undefined)
-      stepperTimers.current.forEach(clearTimeout)
-      stepperTimers.current = []
+      const elapsed = Date.now() - start
+      if (elapsed < MIN_PROCESSING_MS) {
+        await new Promise((r) => setTimeout(r, MIN_PROCESSING_MS - elapsed))
+      }
+      window.clearInterval(iv)
+      setProgressPct(100)
       setActiveStep(3)
       setCompletedStep(3)
       setResult(res)
     } catch (err) {
+      window.clearInterval(iv)
+      setProgressPct(0)
       setActiveStep(-1)
       setCompletedStep(-1)
       setError(err instanceof Error ? err.message : 'Lỗi không xác định')
@@ -120,7 +139,7 @@ export default function ExtractTab() {
 
   function handleCompare() {
     if (!result || !compareText.trim()) return
-    const pct = similarity(result.secret_text.trim(), compareText.trim())
+    const pct = similarity(result.secret_text, compareText)
     setCompareResult({
       pct,
       verdict:
@@ -133,13 +152,19 @@ export default function ExtractTab() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Stepper */}
-      <Stepper
-        steps={EXTRACT_STEPS}
-        activeIndex={activeStep}
-        completedIndex={completedStep}
-      />
+    <form onSubmit={handleSubmit} className="flex items-stretch gap-5">
+      {/* Cột nội dung chính */}
+      <div className="flex-1 min-w-0 space-y-5">
+      {/* Stepper ngang — chỉ hiện trên màn hình nhỏ */}
+      <div className="lg:hidden">
+        <Stepper
+          steps={EXTRACT_STEPS}
+          activeIndex={activeStep}
+          completedIndex={completedStep}
+          processing={loading}
+          progressPct={progressPct}
+        />
+      </div>
 
       {/* Ảnh stego */}
       <div className="glass p-5">
@@ -303,8 +328,8 @@ export default function ExtractTab() {
 
             {compareResult && (
               <div className="mt-4 space-y-3">
-                <div className="flex items-center gap-4">
-                  <div className="flex-1 bg-black/30 rounded-lg h-3 overflow-hidden border border-cyber-blue/20">
+                <div className="relative">
+                  <div className="bg-black/30 rounded-lg h-6 overflow-hidden border border-cyber-blue/20">
                     <div
                       className={`h-full transition-all duration-500 ${
                         compareResult.pct >= 0.7
@@ -314,7 +339,13 @@ export default function ExtractTab() {
                       style={{ width: `${Math.round(compareResult.pct * 100)}%` }}
                     />
                   </div>
-                  <span className="mono text-sm text-cyber-cyan w-14 text-right">
+                  <span
+                    className="absolute top-1/2 mono text-xs font-bold text-white px-1.5 py-0.5 rounded-md bg-black/80 border border-cyber-cyan/40 shadow-[0_0_10px_rgba(34,211,238,0.3)] pointer-events-none"
+                    style={{
+                      left: `${Math.min(Math.max(Math.round(compareResult.pct * 100), 7), 97)}%`,
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                  >
                     {Math.round(compareResult.pct * 100)}%
                   </span>
                 </div>
@@ -330,6 +361,22 @@ export default function ExtractTab() {
           </div>
         </div>
       )}
+
+      </div>{/* /cột nội dung chính */}
+
+      {/* Thanh progress dọc bên phải — bám theo khi cuộn */}
+      <aside className="hidden lg:block w-44 shrink-0">
+        <div className="sticky top-24">
+          <Stepper
+            steps={EXTRACT_STEPS}
+            activeIndex={activeStep}
+            completedIndex={completedStep}
+            vertical
+            processing={loading}
+            progressPct={progressPct}
+          />
+        </div>
+      </aside>
     </form>
   )
 }

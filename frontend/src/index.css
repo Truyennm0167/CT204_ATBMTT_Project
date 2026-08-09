@@ -218,6 +218,16 @@ body {
   background: linear-gradient(90deg, #34d399, #22d3ee);
 }
 
+.step-line-v {
+  width: 2px;
+  height: 2.25rem;
+  background: rgba(148, 163, 184, 0.2);
+  transition: background 0.4s ease;
+}
+.step-line-v.done {
+  background: linear-gradient(180deg, #34d399, #22d3ee);
+}
+
 /* ─── Animations ────────────────────────────────────────────────────────── */
 @keyframes pulse-glow {
   0%, 100% { box-shadow: 0 0 12px rgba(34, 211, 238, 0.35); }

@@ -82,14 +82,15 @@ export default function ZoomableImage({
     ? { width: draw.w, height: draw.h }
     : {}
 
-  // ── Ràng buộc pan để ảnh không lòi ra ngoài khung ───────────────────────
+  // ── Ràng buộc pan để ảnh không lòi ra ngoài khung quan sát ───────────────
+  // Dùng kích thước thật của khung quan sát (draw) chứ không phải kích thước
+  // container bên ngoài (viewSize), để khi zoom cao vẫn kéo được tới mép ảnh.
   function clampPan(p: { x: number; y: number }, z: number) {
-    const { w: vw, h: vh } = viewSize
-    if (!vw || !vh || !natural.w) return { x: 0, y: 0 }
+    if (!natural.w || !draw.w) return { x: 0, y: 0 }
     const dw = draw.w * z
     const dh = draw.h * z
-    const maxX = Math.max(0, (dw - vw) / 2)
-    const maxY = Math.max(0, (dh - vh) / 2)
+    const maxX = Math.max(0, (dw - draw.w) / 2)
+    const maxY = Math.max(0, (dh - draw.h) / 2)
     return { x: clamp(p.x, -maxX, maxX), y: clamp(p.y, -maxY, maxY) }
   }
 
@@ -104,13 +105,13 @@ export default function ZoomableImage({
       const dw = draw.w * z
       const dh = draw.h * z
       return {
-        left: (viewSize.w - dw) / 2 + p.x,
-        top: (viewSize.h - dh) / 2 + p.y,
+        left: (draw.w - dw) / 2 + p.x,
+        top: (draw.h - dh) / 2 + p.y,
         w: dw,
         h: dh,
       }
     },
-    [draw, viewSize]
+    [draw]
   )
 
   // ── Zoom theo con lăn (giữ điểm dưới con trỏ cố định) ────────────────────
@@ -122,8 +123,8 @@ export default function ZoomableImage({
     const natY = ((cy - oldRect.top) / oldRect.h) * natural.h
     const dw = draw.w * newZoom
     const dh = draw.h * newZoom
-    const px = cx - (natX / natural.w) * dw - (viewSize.w - dw) / 2
-    const py = cy - (natY / natural.h) * dh - (viewSize.h - dh) / 2
+    const px = cx - (natX / natural.w) * dw - (draw.w - dw) / 2
+    const py = cy - (natY / natural.h) * dh - (draw.h - dh) / 2
     setZoom(newZoom)
     setPan(clampPan({ x: px, y: py }, newZoom))
   }
@@ -228,6 +229,17 @@ export default function ZoomableImage({
     setPan({ x: 0, y: 0 })
   }
 
+  // ── Kính lúp luôn hiển thị đầy đủ trong khung quan sát ──────────────────
+  const loupeDisp = Math.min(LOUPE, draw.w || LOUPE, draw.h || LOUPE)
+  const loupeHalf = loupeDisp / 2
+  const loupePos =
+    hover && draw.w
+      ? {
+          x: clamp(hover.x, loupeHalf, Math.max(loupeHalf, draw.w - loupeHalf)),
+          y: clamp(hover.y, loupeHalf, Math.max(loupeHalf, draw.h - loupeHalf)),
+        }
+      : null
+
   return (
     <div>
       <div
@@ -278,15 +290,17 @@ export default function ZoomableImage({
               willChange: 'transform',
             }}
           />
-          {hover && (
+          {loupePos && (
             <canvas
               ref={canvasRef}
               width={LOUPE}
               height={LOUPE}
               className="absolute rounded-full border border-cyber-cyan/50 pointer-events-none"
               style={{
-                left: hover.x,
-                top: hover.y,
+                left: loupePos.x,
+                top: loupePos.y,
+                width: loupeDisp,
+                height: loupeDisp,
                 transform: 'translate(-50%, -50%)',
                 boxShadow: '0 0 24px rgba(0,0,0,0.6), 0 0 0 3px rgba(34,211,238,0.25)',
               }}

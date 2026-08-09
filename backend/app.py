@@ -7,6 +7,7 @@ from typing import Optional
 import base64
 import cv2
 import numpy as np
+from Crypto.Cipher import AES, Blowfish
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -122,6 +123,35 @@ def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool,
     return b"\x00" + secret_bytes, False, raw_size, raw_size
 
 
+def _max_embeddable_payload_bytes(secret_zone_pixels: int) -> int:
+    """
+    Số byte THÔNG ĐIỆP tối đa giấu được trong Secret Zone sau khi qua
+    toàn bộ pipeline: flag byte (1) + mã hóa Blowfish CBC → AES CBC.
+
+    Cấu trúc ciphertext từ HybridCrypto.encrypt():
+      [1 key_indicator] + [16 IV_AES] + [8 IV_BF] + [AES ciphertext]
+
+    Kích thước thật của payload mã hóa lớn hơn dữ liệu gốc do padding
+    và IV, nên sức chứa byte thô = secret_zone_pixels // 8 là SAI (quá lạc quan).
+    """
+    max_bits = secret_zone_pixels
+
+    def encrypted_len(msg_len: int) -> int:
+        data_len = 1 + msg_len  # flag byte
+        bf_len = ((data_len + Blowfish.block_size - 1) // Blowfish.block_size) * Blowfish.block_size
+        aes_len = ((bf_len + AES.block_size - 1) // AES.block_size) * AES.block_size
+        return 1 + 16 + 8 + aes_len
+
+    lo, hi = 0, secret_zone_pixels // 8
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if encrypted_len(mid) * 8 <= max_bits:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def _compute_capacity(height: int, width: int, channels: int) -> dict:
     """
     Tính sức chứa giấu tin tối đa cho ảnh cover.
@@ -131,14 +161,15 @@ def _compute_capacity(height: int, width: int, channels: int) -> dict:
       - Decoy  Zone 25% → nơi giấu decoy data
       - Free   Zone 50% → giữ nguyên
 
-    Mỗi byte vị trí trong flat array chứa 1 bit LSB.
-    Dung lượng tối đa (payload bytes) = secret_zone_pixels // 8.
+    Mỗi vị trí trong flat array chứa 1 bit LSB.
+    max_payload_bytes là số byte thông điệp thực tế giấu được
+    (đã trừ flag byte + overhead mã hóa Blowfish/AES).
     """
-    total_pixels = height * width * channels  # flat byte positions
+    total_pixels = height * width * channels  # flat bit positions
     available = max(0, total_pixels - 32)
     secret_zone_pixels = available // 4
     decoy_zone_pixels = available // 4
-    max_payload_bytes = secret_zone_pixels // 8
+    max_payload_bytes = _max_embeddable_payload_bytes(secret_zone_pixels)
     return {
         "width": width,
         "height": height,
@@ -163,15 +194,18 @@ def _build_zone_overlay(
     """
     Tạo ảnh RGBA overlay thể hiện vị trí các vùng đã giấu tin:
       - Header  : màu Xanh dương (vùng đầu 32 byte)
-      - Secret  : màu Đen  (phân tán theo Multi-segment trong Secret Zone 25%)
+      - Secret  : màu Vàng (phân tán theo Multi-segment trong Secret Zone 25%)
       - Decoy   : màu Đỏ   (Decoy Zone 25%)
       - Free    : trong suốt (Free Zone 50%)
+
+    Header được gán nhãn ưu tiên cao nhất (4) để không bị Secret/Decoy
+    che mất tại các pixel dùng chung giữa các vùng.
 
     Returns: data URL PNG đã được scale nhỏ để giữ dung lượng phản hồi hợp lý.
     """
     total_pixels = height * width * channels
     labels = np.zeros(total_pixels, dtype=np.uint8)
-    labels[header_indices] = 1
+    labels[header_indices] = 4   # Header — ưu tiên cao nhất
     labels[secret_indices] = 2
     labels[decoy_indices] = 3
 
@@ -187,11 +221,15 @@ def _build_zone_overlay(
 
     h, w = per_pixel.shape
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    rgba[per_pixel == 1] = (0, 120, 255, 200)    # Header — xanh dương
-    rgba[per_pixel == 2] = (0, 0, 0, 200)        # Secret — đen
-    rgba[per_pixel == 3] = (255, 30, 30, 200)    # Decoy  — đỏ
+    rgba[per_pixel == 4] = (0, 128, 255, 255)    # Header — xanh dương  #0080ff
+    rgba[per_pixel == 2] = (250, 204, 21, 255)   # Secret — vàng         #facc15
+    rgba[per_pixel == 3] = (255, 30, 30, 255)    # Decoy  — đỏ           #ff1e1e
 
-    ok, buf = cv2.imencode(".png", rgba)
+    # cv2.imencode/imwrite nhận mảng theo thứ tự BGRA, nhưng `rgba` được xây
+    # theo thứ tự RGBA → phải chuyển đổi trước khi encode, nếu không các màu
+    # sẽ bị đổi (đỏ ↔ xanh dương) khi hiển thị.
+    bgra = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+    ok, buf = cv2.imencode(".png", bgra)
     if not ok:
         return None
     return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("utf-8")
@@ -282,6 +320,16 @@ async def embed_message(
         height, width, channels = key_info["height"], key_info["width"], key_info["channels"]
         capacity = _compute_capacity(height, width, channels)
 
+        # Độ dài/thuật toán khóa thực tế (khác với key_info nếu người dùng nhập khóa)
+        if secret_key:
+            key_length_bytes = len(key_bytes)
+            aes_mode = "AES-128" if key_length_bytes <= 16 else (
+                "AES-192" if key_length_bytes <= 24 else "AES-256"
+            )
+        else:
+            key_length_bytes = key_info["key_length_bytes"]
+            aes_mode = key_info["aes_mode"]
+
         # 3. Xây dựng payload
         if mode == "original":
             secret_bytes = secret_text.encode("utf-8")
@@ -331,8 +379,8 @@ async def embed_message(
             "processing_time_ms": processing_time_ms,
             "key_info": {
                 "derived_from_image": not bool(secret_key),
-                "key_length_bytes": key_info["key_length_bytes"],
-                "aes_mode": key_info["aes_mode"],
+                "key_length_bytes": key_length_bytes,
+                "aes_mode": aes_mode,
                 "mask_value": key_info["mask_value"],
                 "key_hex": key_bytes.hex(),
             },

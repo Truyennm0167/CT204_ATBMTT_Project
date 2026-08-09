@@ -43,26 +43,27 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   const [result, setResult] = useState<EmbedResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
-  const [overlayAlpha, setOverlayAlpha] = useState(100)
 
   // Stepper state
   const [activeStep, setActiveStep] = useState(-1)
   const [completedStep, setCompletedStep] = useState(-1)
+  const [progressPct, setProgressPct] = useState(0)
   const stepperTimers = useRef<number[]>([])
 
   const secretFileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     return () => {
-      stepperTimers.current.forEach(clearTimeout)
+      stepperTimers.current.forEach((id) => window.clearInterval(id))
     }
   }, [])
 
   function resetStepper() {
-    stepperTimers.current.forEach(clearTimeout)
+    stepperTimers.current.forEach((id) => window.clearInterval(id))
     stepperTimers.current = []
     setActiveStep(-1)
     setCompletedStep(-1)
+    setProgressPct(0)
   }
 
   async function handleImage(file: File) {
@@ -72,6 +73,9 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
     setError(null)
     setCapacity(null)
     resetStepper()
+    // Đánh dấu bước "Upload" đã hoàn thành khi chọn/drop ảnh.
+    setActiveStep(0)
+    setCompletedStep(0)
 
     const img = new Image()
     img.onload = () => setImageDims({ w: img.naturalWidth, h: img.naturalHeight })
@@ -114,7 +118,12 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   const secretBytes = new TextEncoder().encode(secretText).length
   const overCapacity =
     !!capacity && secretBytes > capacity.capacity.max_payload_bytes
-  const canSubmit = !!image && !!secretText.trim() && !loading && !overCapacity
+  const keyValid = secretKey === '' || secretKey.length >= 4
+  const canSubmit =
+    !!image && !!secretText.trim() && keyValid && !loading && !overCapacity
+
+  /** Thời gian tối thiểu hiển thị trạng thái "đang xử lý" để tiến độ luôn được thấy rõ. */
+  const MIN_PROCESSING_MS = 1200
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -125,31 +134,47 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
     setResult(null)
 
     // Chạy stepper: Upload(done) -> Compress -> Encrypt -> Embed
+    setProgressPct(5)
     setCompletedStep(0)
     setActiveStep(1)
-    const steps = [
-      { at: 350, active: 2, completed: 1 },
-      { at: 800, active: 3, completed: 2 },
-      { at: 1300, active: 3, completed: 2 },
+
+    // Tiến độ chạy theo thời gian thực (elapsed) — không bị clear sớm khi API nhanh.
+    const start = Date.now()
+    const milestones = [
+      { at: 600, active: 2, completed: 1 }, // Encrypt
+      { at: 1600, active: 3, completed: 2 }, // Embed
     ]
-    steps.forEach(({ at, active, completed }) => {
-      stepperTimers.current.push(
-        window.setTimeout(() => {
-          setActiveStep(active)
-          setCompletedStep(completed)
-        }, at)
-      )
-    })
+    const iv = window.setInterval(() => {
+      const elapsed = Date.now() - start
+      let act = 1
+      let comp = 0
+      for (const m of milestones) {
+        if (elapsed >= m.at) {
+          act = m.active
+          comp = m.completed
+        }
+      }
+      setActiveStep(act)
+      setCompletedStep(comp)
+      setProgressPct(Math.min(92, Math.round((elapsed / 2500) * 100)))
+    }, 200)
+    stepperTimers.current.push(iv)
 
     try {
       const res = await embedImage(image, secretText, mode, secretKey || undefined)
       // Hoàn tất tất cả bước
-      stepperTimers.current.forEach(clearTimeout)
-      stepperTimers.current = []
+      const elapsed = Date.now() - start
+      if (elapsed < MIN_PROCESSING_MS) {
+        await new Promise((r) => setTimeout(r, MIN_PROCESSING_MS - elapsed))
+      }
+      window.clearInterval(iv)
+      setProgressPct(100)
       setActiveStep(4)
       setCompletedStep(4)
       setResult(res)
     } catch (err) {
+      window.clearInterval(iv)
+      setProgressPct(0)
       setActiveStep(-1)
       setCompletedStep(-1)
       setError(err instanceof Error ? err.message : 'Lỗi không xác định')
@@ -169,13 +194,19 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Stepper */}
-      <Stepper
-        steps={EMBED_STEPS}
-        activeIndex={activeStep}
-        completedIndex={completedStep}
-      />
+    <form onSubmit={handleSubmit} className="flex items-stretch gap-5">
+      {/* Cột nội dung chính */}
+      <div className="flex-1 min-w-0 space-y-5">
+      {/* Stepper ngang — chỉ hiện trên màn hình nhỏ */}
+      <div className="lg:hidden">
+        <Stepper
+          steps={EMBED_STEPS}
+          activeIndex={activeStep}
+          completedIndex={completedStep}
+          processing={loading}
+          progressPct={progressPct}
+        />
+      </div>
 
       {/* ── Bước 1: Ảnh cover ─────────────────────────────────────── */}
       <div className="glass p-5">
@@ -209,12 +240,20 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
         </div>
 
         {imageDims && (
-          <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2 text-center">
             <StatBox label="Kích thước" value={`${imageDims.w}×${imageDims.h}`} />
             <StatBox label="Header" value="32 px" />
             <StatBox
+              label="Dung lượng ảnh"
+              value={capacity ? `${formatBytes(capacity.capacity.total_pixels / 8)}` : '—'}
+            />
+            <StatBox
               label="Vùng bí mật 25%"
-              value={capacity ? `${formatBytes(capacity.capacity.secret_zone_pixels)}` : '—'}
+              value={
+                capacity
+                  ? `${formatBytes(capacity.capacity.secret_zone_pixels / 8)}`
+                  : '—'
+              }
             />
             <StatBox
               label="Tối đa giấu được"
@@ -240,7 +279,14 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
         )}
       </div>
 
+      {!image && (
+        <div className="glass p-5 text-center text-sm text-slate-400 border-cyan-500/30 bg-cyan-500/5">
+          Vui lòng tải lên ảnh gốc (Cover Image) trước để kích hoạt các bước tiếp theo.
+        </div>
+      )}
+
       {/* ── Bước 2: Thông điệp bí mật ───────────────────────────────── */}
+      {image && (
       <div className="glass p-5">
         <p className="panel-title mb-3">
           <span>02</span> Thông điệp bí mật
@@ -296,8 +342,10 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
           </div>
         )}
       </div>
+      )}
 
       {/* ── Bước 3: Khóa & Chế độ ───────────────────────────────────── */}
+      {image && (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="glass p-5">
           <p className="panel-title mb-3">
@@ -310,7 +358,11 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
             className="input-cyber mono"
             placeholder="Để trống để tự sinh từ ảnh"
           />
-          <p className="text-xs text-slate-500 mt-2">Tối thiểu 4 ký tự nếu nhập</p>
+          {secretKey !== '' && secretKey.length < 4 ? (
+            <p className="text-xs text-rose-400 mt-2">Khóa phải có ít nhất 4 ký tự!</p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-2">Tối thiểu 4 ký tự nếu nhập</p>
+          )}
         </div>
 
         <div className="glass p-5">
@@ -332,6 +384,7 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
           </p>
         </div>
       </div>
+      )}
 
       {/* Button */}
       <button
@@ -457,93 +510,88 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
                 color="text-indigo-400"
               />
             </div>
-            {result.key_info.derived_from_image && (
-              <div className="mt-3">
-                <p className="text-xs text-slate-500 mb-1.5">Khóa bí mật (hex)</p>
-                <div className="key-hex bg-black/30 border border-cyber-blue/20 rounded-lg p-3 text-xs break-all leading-relaxed">
-                  {result.key_info.key_hex}
+            <div className="mt-3">
+              <p className="text-xs text-slate-500 mb-1.5">Khóa bí mật (hex)</p>
+              <div className="key-hex bg-black/30 border border-cyber-blue/20 rounded-lg p-3 text-xs break-all leading-relaxed">
+                {result.key_info.key_hex}
+              </div>
+            </div>
+          </div>
+
+          {/* Ảnh Stego (trái) + Mô phỏng vị trí giấu tin (phải) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* Bên trái: Ảnh Stego */}
+            <div className="glass p-5">
+              <p className="panel-title mb-3">Ảnh sau khi giấu tin (Stego Image)</p>
+              <ZoomableImage
+                src={result.stego_image_base64}
+                alt="Stego image"
+                className="max-h-80"
+                dimOnZoom
+              />
+              <div className="mt-4 grid grid-cols-1 gap-3">
+                <a
+                  href={result.stego_image_base64}
+                  download="stego_image.png"
+                  className="btn-success inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                  Tải ảnh xuống
+                </a>
+                <button
+                  type="button"
+                  onClick={handleAnalyze}
+                  className="btn-outline-cyber inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                  Phân tích ngay
+                </button>
+              </div>
+            </div>
+
+            {/* Bên phải: Mô phỏng vị trí giấu tin */}
+            {result.overlay_image_base64 && (
+              <div className="glass p-5">
+                <p className="panel-title mb-3">Mô phỏng vị trí giấu tin (Overlay)</p>
+                <ZoomableImage
+                  src={result.overlay_image_base64}
+                  alt="Overlay vùng giấu tin"
+                  className="max-h-80"
+                />
+                <p className="text-xs text-slate-500 mt-2">
+                  Vùng trong suốt là Free Zone (50% an toàn — không bị thay đổi).
+                </p>
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <LegendItem color="#0080ff" label="Header" />
+                  <LegendItem color="#facc15" label="Secret Message (Multi-segment)" />
+                  <LegendItem color="#ff1e1e" label="Decoy Data (Vùng bẫy)" />
+                  <LegendItem color="transparent" label="Free Zone (50% an toàn)" bordered />
                 </div>
               </div>
             )}
           </div>
-
-          {/* Overlay vị trí giấu tin */}
-          {result.overlay_image_base64 && (
-            <div className="glass p-5">
-              <p className="panel-title mb-3">Mô phỏng vị trí giấu tin (Overlay)</p>
-              <div className="relative rounded-xl overflow-hidden border border-cyber-blue/20 max-h-80">
-                <img
-                  src={result.stego_image_base64}
-                  alt="Stego overlay nền"
-                  className="w-full h-full object-contain max-h-80"
-                />
-                <img
-                  src={result.overlay_image_base64}
-                  alt="Overlay vùng giấu tin"
-                  className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-                  style={{ opacity: overlayAlpha / 100 }}
-                />
-              </div>
-
-              <div className="mt-3 flex items-center gap-3">
-                <svg className="w-4 h-4 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h7" />
-                </svg>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={overlayAlpha}
-                  onChange={(e) => setOverlayAlpha(Number(e.target.value))}
-                  className="slider-cyber"
-                />
-                <span className="mono text-xs text-cyber-cyan w-9 text-right">{overlayAlpha}%</span>
-              </div>
-
-              <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                <LegendItem color="#0080ff" label="Header (32 px đầu)" />
-                <LegendItem color="#000000" label="Secret Message (Multi-segment)" />
-                <LegendItem color="#ff1e1e" label="Decoy Data (Vùng bẫy)" />
-                <LegendItem color="transparent" label="Free Zone (50% an toàn)" bordered />
-              </div>
-            </div>
-          )}
-
-          {/* Ảnh Stego */}
-          <div className="glass p-5">
-            <p className="panel-title mb-3">Ảnh sau khi giấu tin (Stego Image)</p>
-            <ZoomableImage
-              src={result.stego_image_base64}
-              alt="Stego image"
-              className="max-h-80"
-              dimOnZoom
-            />
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <a
-                href={result.stego_image_base64}
-                download="stego_image.png"
-                className="btn-success inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                Tải ảnh xuống
-              </a>
-              <button
-                type="button"
-                onClick={handleAnalyze}
-                className="btn-outline-cyber inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-                Phân tích ngay
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
+      </div>{/* /cột nội dung chính */}
+
+      {/* Thanh progress dọc bên phải — bám theo khi cuộn */}
+      <aside className="hidden lg:block w-44 shrink-0">
+        <div className="sticky top-24">
+          <Stepper
+            steps={EMBED_STEPS}
+            activeIndex={activeStep}
+            completedIndex={completedStep}
+            vertical
+            processing={loading}
+            progressPct={progressPct}
+          />
+        </div>
+      </aside>
     </form>
   )
 }

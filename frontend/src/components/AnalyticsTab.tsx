@@ -26,7 +26,11 @@ function computeHistogram(imageData: ImageData): HistogramData {
   return { r, g, b }
 }
 
-/** Vẽ 2 histogram chồng lên nhau: cover (màu nhạt) + stego (màu đậm). */
+/**
+ * Vẽ histogram so sánh Cover vs Stego theo từng bin giá trị:
+ *  - Bin có số lượng điểm ảnh BẰNG NHAU → tô màu kênh (RGB bình thường).
+ *  - Bin KHÁC NHAU giữa Cover và Stego → tô màu TRẮNG để dễ nhận diện vị trí thay đổi.
+ */
 function drawCombinedHistogram(
   canvas: HTMLCanvasElement,
   cover: HistogramData,
@@ -45,6 +49,7 @@ function drawCombinedHistogram(
     b: { dark: '#2563eb', light: '#93c5fd', label: 'Blue' },
   }
   const { dark, light, label } = palette[channel]
+  const diffColor = '#f8fafc'
 
   const pad = { top: 22, bottom: 22, left: 10, right: 10 }
   const chartH = h - pad.top - pad.bottom
@@ -54,24 +59,17 @@ function drawCombinedHistogram(
   ctx.fillStyle = '#94a3b8'
   ctx.font = 'bold 12px sans-serif'
   ctx.textAlign = 'center'
-  ctx.fillText(`${label} — Cover (nhạt) + Stego (đậm)`, w / 2, 14)
+  ctx.fillText(`${label} — Trắng: khác nhau · Màu kênh: giống nhau`, w / 2, 14)
 
   const barW = chartW / 256
-  const draw = (data: number[], color: string, alpha: number) => {
-    ctx.fillStyle = color
-    ctx.globalAlpha = alpha
-    for (let i = 0; i < 256; i++) {
-      const barH = (data[i] / maxVal) * chartH
-      if (barH <= 0) continue
-      const x = pad.left + i * barW + 0.5
-      const y = pad.top + chartH - barH
-      ctx.fillRect(x, y, Math.max(1, barW - 1), barH)
-    }
-    ctx.globalAlpha = 1
+  for (let i = 0; i < 256; i++) {
+    const isDiff = cover[channel][i] !== stego[channel][i]
+    const height = Math.max(cover[channel][i], stego[channel][i])
+    const barH = (height / maxVal) * chartH
+    if (barH <= 0) continue
+    ctx.fillStyle = isDiff ? diffColor : dark
+    ctx.fillRect(pad.left + i * barW + 0.5, pad.top + chartH - barH, Math.max(1, barW - 1), barH)
   }
-
-  draw(cover[channel], light, 0.45)
-  draw(stego[channel], dark, 0.8)
 
   // X axis
   ctx.fillStyle = '#64748b'
@@ -84,15 +82,15 @@ function drawCombinedHistogram(
   // Legend
   const ly = pad.top - 2
   ctx.fillStyle = light
-  ctx.fillRect(w - 130, ly, 10, 10)
+  ctx.fillRect(w - 132, ly, 10, 10)
   ctx.fillStyle = '#94a3b8'
   ctx.font = '9px sans-serif'
   ctx.textAlign = 'left'
-  ctx.fillText('Cover', w - 116, ly + 9)
-  ctx.fillStyle = dark
-  ctx.fillRect(w - 70, ly, 10, 10)
+  ctx.fillText('Giống', w - 118, ly + 9)
+  ctx.fillStyle = diffColor
+  ctx.fillRect(w - 66, ly, 10, 10)
   ctx.fillStyle = '#94a3b8'
-  ctx.fillText('Stego', w - 56, ly + 9)
+  ctx.fillText('Khác', w - 52, ly + 9)
 }
 
 function calculateMsePsnr(
@@ -334,8 +332,12 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
       x: relX * img.naturalWidth,
       y: relY * img.naturalHeight,
     }
-    // Vị trí hiển thị trong container (px) dùng để đặt kính lúp
-    setLoupePos({ x: offsetX + relX * drawW, y: offsetY + relY * drawH })
+    // Vị trí hiển thị trong container (px) dùng để đặt kính lúp.
+    // Clamp để kính lúp luôn nằm trọn bên trong khung (không bị cắt).
+    const half = LOUPE / 2
+    const loupeX = Math.max(half, Math.min(rect.width - half, offsetX + relX * drawW))
+    const loupeY = Math.max(half, Math.min(rect.height - half, offsetY + relY * drawH))
+    setLoupePos({ x: loupeX, y: loupeY })
     if (loupeRaf.current !== null) cancelAnimationFrame(loupeRaf.current)
     loupeRaf.current = requestAnimationFrame(() => drawLoupePair(nat))
   }
@@ -486,7 +488,9 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
           <div className="glass p-5">
             <p className="panel-title mb-1">Biểu đồ Histogram kết hợp</p>
             <p className="text-xs text-slate-500 mb-4">
-              2 histogram của Cover và Stego được chồng lên cùng một biểu đồ — màu nhạt là Cover, màu đậm là Stego.
+              Mỗi cột là một giá trị điểm ảnh (0–255) của từng kênh màu. Cột có số lượng điểm ảnh giữa
+              Cover và Stego <span className="text-slate-300">khác nhau</span> sẽ được tô{' '}
+              <span className="text-slate-100 font-semibold">màu trắng</span>, còn lại giữ màu bình thường (RGB).
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>

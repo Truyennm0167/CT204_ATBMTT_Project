@@ -9,7 +9,7 @@ interface ZoomableImageProps {
 }
 
 const MIN_ZOOM = 1
-const MAX_ZOOM = 8
+const MAX_ZOOM = 50
 const ZOOM_STEP = 1.15
 const LOUPE = 180
 

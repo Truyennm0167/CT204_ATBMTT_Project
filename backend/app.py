@@ -123,6 +123,29 @@ def _build_payload_with_compression_flag(secret_text: str) -> tuple[bytes, bool,
     return b"\x00" + secret_bytes, False, raw_size, raw_size
 
 
+def _pkcs7_padded_len(data_len: int, block_size: int) -> int:
+    """Độ dài sau PKCS#7 (kể cả trường hợp data_len chia hết block)."""
+    pad_len = block_size - (data_len % block_size)
+    if pad_len == 0:
+        pad_len = block_size
+    return data_len + pad_len
+
+
+def _encrypted_len_from_raw_message_bytes(raw_message_len: int) -> int:
+    """
+    Độ dài ciphertext cuối cùng từ số byte thông điệp gốc (UTF-8),
+    theo pipeline thực tế:
+      payload = [1 flag byte] + message
+      Blowfish-CBC + PKCS#7
+      AES-CBC      + PKCS#7
+      final = [1 key_indicator] + [16 IV_AES] + [8 IV_BF] + AES ciphertext
+    """
+    payload_len = 1 + raw_message_len
+    bf_len = _pkcs7_padded_len(payload_len, Blowfish.block_size)
+    aes_len = _pkcs7_padded_len(bf_len, AES.block_size)
+    return 1 + 16 + 8 + aes_len
+
+
 def _max_embeddable_payload_bytes(secret_zone_pixels: int) -> int:
     """
     Số byte THÔNG ĐIỆP tối đa giấu được trong Secret Zone sau khi qua
@@ -135,24 +158,17 @@ def _max_embeddable_payload_bytes(secret_zone_pixels: int) -> int:
     và IV, nên sức chứa byte thô = secret_zone_pixels // 8 là SAI (quá lạc quan).
     """
     max_bits = secret_zone_pixels
-
-    def encrypted_len(msg_len: int) -> int:
-        data_len = 1 + msg_len  # flag byte
-        bf_len = ((data_len + Blowfish.block_size - 1) // Blowfish.block_size) * Blowfish.block_size
-        aes_len = ((bf_len + AES.block_size - 1) // AES.block_size) * AES.block_size
-        return 1 + 16 + 8 + aes_len
-
     lo, hi = 0, secret_zone_pixels // 8
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if encrypted_len(mid) * 8 <= max_bits:
+        if _encrypted_len_from_raw_message_bytes(mid) * 8 <= max_bits:
             lo = mid
         else:
             hi = mid - 1
     return lo
 
 
-def _compute_capacity(height: int, width: int, channels: int) -> dict:
+def _compute_capacity(image: np.ndarray) -> dict:
     """
     Tính sức chứa giấu tin tối đa cho ảnh cover.
 
@@ -165,7 +181,9 @@ def _compute_capacity(height: int, width: int, channels: int) -> dict:
     max_payload_bytes là số byte thông điệp thực tế giấu được
     (đã trừ flag byte + overhead mã hóa Blowfish/AES).
     """
-    total_pixels = height * width * channels  # flat bit positions
+    flat_img     = image.flatten().astype(np.int32)
+    total_pixels = len(flat_img)
+    height, width, channels = image.shape
     available = max(0, total_pixels - 32)
     secret_zone_pixels = available // 4
     decoy_zone_pixels = available // 4
@@ -190,7 +208,7 @@ def _build_zone_overlay(
     secret_indices,
     decoy_indices,
     target_max_side: int = 1000,
-) -> str:
+) -> Optional[str]:
     """
     Tạo ảnh RGBA overlay thể hiện vị trí các vùng đã giấu tin:
       - Header  : màu Xanh dương (vùng đầu 32 byte)
@@ -258,7 +276,7 @@ async def check_capacity(
             raise HTTPException(status_code=400, detail="Không đọc được ảnh cover.")
 
         height, width, channels = img.shape
-        capacity = _compute_capacity(height, width, channels)
+        capacity = _compute_capacity(img)
         key_info = get_key_info(cover_path)
 
         return JSONResponse(content={
@@ -318,7 +336,10 @@ async def embed_message(
 
         key_info = get_key_info(cover_path)
         height, width, channels = key_info["height"], key_info["width"], key_info["channels"]
-        capacity = _compute_capacity(height, width, channels)
+        img = cv2.imread(cover_path)
+        if img is None:
+            raise ValueError("Không đọc được ảnh cover.")
+        capacity = _compute_capacity(img)
 
         # Độ dài/thuật toán khóa thực tế (khác với key_info nếu người dùng nhập khóa)
         if secret_key:

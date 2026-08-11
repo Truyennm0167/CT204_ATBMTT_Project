@@ -30,6 +30,22 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
+function formatImageSize(bytes: number): string {
+  const raw = bytes.toLocaleString('en-US')
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+  }
+  if (bytes >= 1024) {
+    return `${Math.floor(bytes / 1024)} KB`
+  }
+  return `${raw} bytes`
+}
+
+function normalizeFormTextNewlines(text: string): string {
+  // FormData cho text field sẽ chuẩn hóa line ending về CRLF trước khi gửi.
+  return text.replace(/\r\n|\r|\n/g, '\r\n')
+}
+
 export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   const [image, setImage] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
@@ -43,6 +59,7 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   const [result, setResult] = useState<EmbedResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
+  const [overlayAlpha, setOverlayAlpha] = useState(100)
 
   // Stepper state
   const [activeStep, setActiveStep] = useState(-1)
@@ -116,8 +133,11 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   }
 
   const secretBytes = new TextEncoder().encode(secretText).length
+  const submitSecretBytes = new TextEncoder().encode(
+    normalizeFormTextNewlines(secretText)
+  ).length
   const overCapacity =
-    !!capacity && secretBytes > capacity.capacity.max_payload_bytes
+    !!capacity && submitSecretBytes > capacity.capacity.max_payload_bytes
   const keyValid = secretKey === '' || secretKey.length >= 4
   const canSubmit =
     !!image && !!secretText.trim() && keyValid && !loading && !overCapacity
@@ -128,6 +148,10 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (!image || !secretText.trim()) return
+    if (overCapacity) {
+      setError('Tin nhắn vượt quá sức chứa tối đa của ảnh. Vui lòng rút ngắn thông điệp hoặc chọn ảnh lớn hơn.')
+      return
+    }
 
     setLoading(true)
     setError(null)
@@ -240,23 +264,15 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
         </div>
 
         {imageDims && (
-          <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2 text-center">
+          <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-4 gap-2 text-center">
             <StatBox label="Kích thước" value={`${imageDims.w}×${imageDims.h}`} />
-            <StatBox label="Header" value="32 px" />
+            <StatBox label="Định dạng" value={image ? image.type.split('/')[1].toUpperCase() : '—'} />
             <StatBox
               label="Dung lượng ảnh"
-              value={capacity ? `${formatBytes(capacity.capacity.total_pixels / 8)}` : '—'}
+              value={image ? formatImageSize(image.size) : '—'}
             />
             <StatBox
-              label="Vùng bí mật 25%"
-              value={
-                capacity
-                  ? `${formatBytes(capacity.capacity.secret_zone_pixels / 8)}`
-                  : '—'
-              }
-            />
-            <StatBox
-              label="Tối đa giấu được"
+              label="Sức chứa tối đa"
               value={
                 capacity
                   ? `${formatBytes(capacity.capacity.max_payload_bytes)}`
@@ -269,12 +285,13 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
 
         {imagePreview && (
           <div className="mt-4">
-            <ZoomableImage
+            <img src={imagePreview} alt="Cover preview" className="max-h-64 mx-auto rounded-lg border border-cyber-blue/20" />
+            {/* <ZoomableImage
               src={imagePreview}
               alt="Cover image"
               className="max-h-64"
               dimOnZoom
-            />
+            /> */}
           </div>
         )}
       </div>
@@ -323,8 +340,13 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
         {capacity && (
           <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
             <span className="text-slate-400">
-              Độ dài tin nhắn: <span className="mono text-slate-200">{secretBytes} B</span>
+              Độ dài tin nhắn: <span className="mono text-slate-200">{submitSecretBytes} B</span>
             </span>
+            {/* {submitSecretBytes !== secretBytes && (
+              <span className="text-slate-400">
+                Khi gửi lên server: <span className="mono text-slate-200">{submitSecretBytes} B</span>
+              </span>
+            )} */}
             <span className="text-slate-400">
               Sức chứa tối đa: <span className="mono text-cyber-cyan">{formatBytes(capacity.capacity.max_payload_bytes)}</span>
             </span>
@@ -540,21 +562,11 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
                   </svg>
                   Tải ảnh xuống
                 </a>
-                <button
-                  type="button"
-                  onClick={handleAnalyze}
-                  className="btn-outline-cyber inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                  </svg>
-                  Phân tích ngay
-                </button>
               </div>
             </div>
 
             {/* Bên phải: Mô phỏng vị trí giấu tin */}
-            {result.overlay_image_base64 && (
+            {/* {result.overlay_image_base64 && (
               <div className="glass p-5">
                 <p className="panel-title mb-3">Mô phỏng vị trí giấu tin (Overlay)</p>
                 <ZoomableImage
@@ -572,10 +584,68 @@ export default function EmbedTab({ onAnalyze }: EmbedTabProps) {
                   <LegendItem color="transparent" label="Free Zone (50% an toàn)" bordered />
                 </div>
               </div>
+            )} */}
+            {/* Overlay vị trí giấu tin */}
+            {result.overlay_image_base64 && (
+              <div className="glass p-5">
+                <p className="panel-title mb-3">Mô phỏng vị trí giấu tin (Overlay)</p>
+                <div className="relative rounded-xl overflow-hidden border border-cyber-blue/20 max-h-80">
+                  <img
+                    src={result.stego_image_base64}
+                    alt="Stego overlay nền"
+                    className="w-full h-full object-contain max-h-80"
+                  />
+                  <img
+                    src={result.overlay_image_base64}
+                    alt="Overlay vùng giấu tin"
+                    className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                    style={{ opacity: overlayAlpha / 100 }}
+                  />
+                </div>
+
+                <div className="mt-3 flex items-center gap-3">
+                  <svg className="w-4 h-4 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h7" />
+                  </svg>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={overlayAlpha}
+                    onChange={(e) => setOverlayAlpha(Number(e.target.value))}
+                    className="slider-cyber"
+                  />
+                  <span className="mono text-xs text-cyber-cyan w-9 text-right">{overlayAlpha}%</span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 sm:grid-cols-2 gap-2 text-xs">
+                  <LegendItem color="#0080ff" label="Header (32 px đầu)" />
+                  <LegendItem color="#facc15" label="Secret Message (Multi-segment)" />
+                </div>
+                <div className="mt-3 grid grid-cols-2 sm:grid-cols-2 gap-2 text-xs">
+                  <LegendItem color="#ff1e1e" label="Decoy Data (Vùng bẫy)" />
+                  <LegendItem color="transparent" label="Free Zone (50% an toàn)" bordered />
+                </div>
+              </div>
             )}
           </div>
         </div>
       )}
+
+      <div className="mt-5 flex justify-center items-center gap-3">
+        {result && (
+          <button
+            type="button"
+            onClick={handleAnalyze}
+            className="btn-outline-cyber inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-semibold"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+            </svg>
+            Phân tích ngay
+          </button>
+        )}
+      </div>
 
       </div>{/* /cột nội dung chính */}
 

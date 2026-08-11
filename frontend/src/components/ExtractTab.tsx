@@ -11,32 +11,30 @@ const EXTRACT_STEPS = [
   { id: 'done', label: 'Done', icon: <DoneIcon /> },
 ]
 
-/** Chuẩn hóa trước khi so sánh: bỏ khoảng trắng 2 đầu, đồng bộ xuống dòng
- * (CRLF/CR → LF) để cùng 1 nội dung copy-paste không bị lệch vì ký tự dòng mới. */
-function normalizeText(s: string): string {
-  return s.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+function normalizeLineEndings(value: string): string {
+  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 }
 
-/** So sánh hai chuỗi — trả về tỷ lệ tương đồng (0..1) theo Levenshtein. */
-function similarity(a: string, b: string): number {
-  a = normalizeText(a)
-  b = normalizeText(b)
-  if (a === b) return 1
-  if (!a.length || !b.length) return 0
-  const s = a.length <= b.length ? [a, b] : [b, a]
-  const [short, long] = s
-  let prev = Array.from({ length: short.length + 1 }, (_, i) => i)
-  let curr = new Array(short.length + 1)
-  for (let j = 1; j <= long.length; j++) {
-    curr[0] = j
-    for (let i = 1; i <= short.length; i++) {
-      const cost = short[i - 1] === long[j - 1] ? 0 : 1
-      curr[i] = Math.min(prev[i] + 1, curr[i - 1] + 1, prev[i - 1] + cost)
+function describeWhitespace(value: string): string {
+  return value.replace(/\t/g, '␉').replace(/ /g, '␠').replace(/\n/g, '␊')
+}
+
+function exactDifferenceSummary(expected: string, actual: string): string {
+  if (expected === actual) return 'Khớp tuyệt đối 100%'
+
+  const minLen = Math.min(expected.length, actual.length)
+  let diffIndex = minLen
+  for (let i = 0; i < minLen; i++) {
+    if (expected[i] !== actual[i]) {
+      diffIndex = i
+      break
     }
-    ;[prev, curr] = [curr, prev]
   }
-  const maxLen = Math.max(a.length, b.length)
-  return 1 - prev[short.length] / maxLen
+
+  const expectedChar = diffIndex < expected.length ? describeWhitespace(expected[diffIndex]) : '(kết thúc)'
+  const actualChar = diffIndex < actual.length ? describeWhitespace(actual[diffIndex]) : '(kết thúc)'
+
+  return `Khác biệt tại ký tự thứ ${diffIndex + 1}: kỳ vọng "${expectedChar}" nhưng nhận "${actualChar}".`
 }
 
 export default function ExtractTab() {
@@ -56,7 +54,7 @@ export default function ExtractTab() {
 
   // Text comparison
   const [compareText, setCompareText] = useState('')
-  const [compareResult, setCompareResult] = useState<{ pct: number; verdict: string } | null>(null)
+  const [compareResult, setCompareResult] = useState<{ exact: boolean; verdict: string } | null>(null)
 
   useEffect(() => {
     return () => stepperTimers.current.forEach((id) => window.clearInterval(id))
@@ -138,16 +136,15 @@ export default function ExtractTab() {
   }
 
   function handleCompare() {
-    if (!result || !compareText.trim()) return
-    const pct = similarity(result.secret_text, compareText)
+    if (!result || compareText.length === 0) return
+    const extracted = normalizeLineEndings(result.secret_text)
+    const expected = normalizeLineEndings(compareText)
+    const exact = extracted === expected
     setCompareResult({
-      pct,
-      verdict:
-        pct >= 0.95
-          ? '✓ Khớp — thông điệp giống hệt nhau'
-          : pct >= 0.7
-          ? '⚠ Gần khớp — có thể có sai lệch nhỏ'
-          : '✗ Không khớp — thông điệp khác nhau',
+      exact,
+      verdict: exact
+        ? '✓ Khớp tuyệt đối 100%'
+        : `✗ Không khớp tuyệt đối. ${exactDifferenceSummary(extracted, expected)}`,
     })
   }
 
@@ -317,7 +314,7 @@ export default function ExtractTab() {
             <button
               type="button"
               onClick={handleCompare}
-              disabled={!compareText.trim()}
+              disabled={compareText.length === 0}
               className="mt-3 btn-outline-cyber inline-flex items-center gap-2 py-2.5 px-5 rounded-xl font-medium text-sm"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -328,32 +325,28 @@ export default function ExtractTab() {
 
             {compareResult && (
               <div className="mt-4 space-y-3">
-                <div className="relative">
+                {/* <div className="relative">
                   <div className="bg-black/30 rounded-lg h-6 overflow-hidden border border-cyber-blue/20">
                     <div
                       className={`h-full transition-all duration-500 ${
-                        compareResult.pct >= 0.7
+                        compareResult.exact
                           ? 'bg-gradient-to-r from-emerald-400 to-cyan-400'
                           : 'bg-gradient-to-r from-rose-400 to-orange-400'
                       }`}
-                      style={{ width: `${Math.round(compareResult.pct * 100)}%` }}
+                      style={{ width: compareResult.exact ? '100%' : '100%' }}
                     />
                   </div>
                   <span
                     className="absolute top-1/2 mono text-xs font-bold text-white px-1.5 py-0.5 rounded-md bg-black/80 border border-cyber-cyan/40 shadow-[0_0_10px_rgba(34,211,238,0.3)] pointer-events-none"
                     style={{
-                      left: `${Math.min(Math.max(Math.round(compareResult.pct * 100), 7), 97)}%`,
+                      left: '50%',
                       transform: 'translate(-50%, -50%)',
                     }}
                   >
-                    {Math.round(compareResult.pct * 100)}%
+                    {compareResult.exact ? '100%' : '0%'}
                   </span>
-                </div>
-                <p
-                  className={`text-sm ${
-                    compareResult.pct >= 0.7 ? 'text-emerald-300' : 'text-rose-300'
-                  }`}
-                >
+                </div> */}
+                <p className={`text-sm ${compareResult.exact ? 'text-emerald-300' : 'text-rose-300'}`}>
                   {compareResult.verdict}
                 </p>
               </div>

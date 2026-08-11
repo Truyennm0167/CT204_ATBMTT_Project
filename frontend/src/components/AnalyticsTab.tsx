@@ -26,6 +26,79 @@ function computeHistogram(imageData: ImageData): HistogramData {
   return { r, g, b }
 }
 
+function drawHistogram(
+  canvas: HTMLCanvasElement,
+  data: HistogramData,
+  label: string,
+  maxVal: number
+) {
+  const ctx = canvas.getContext('2d')!
+  const w = canvas.width
+  const h = canvas.height
+  const colors: [string, string][] = [
+    ['#ef4444', '#fecaca'],
+    ['#22c55e', '#bbf7d0'],
+    ['#3b82f6', '#bfdbfe'],
+  ]
+  const labels = ['Red', 'Green', 'Blue']
+
+  ctx.clearRect(0, 0, w, h)
+
+  const pad = { top: 20, bottom: 24, left: 8, right: 8 }
+  const chartH = h - pad.top - pad.bottom
+  const chartW = w - pad.left - pad.right
+
+  // Title
+  ctx.fillStyle = '#374151'
+  ctx.font = 'bold 12px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText(label, w / 2, 14)
+
+  // Y axis label
+  ctx.save()
+  ctx.translate(12, pad.top + chartH / 2)
+  ctx.rotate(-Math.PI / 2)
+  ctx.fillStyle = '#9ca3af'
+  ctx.font = '10px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('Frequency', 0, 0)
+  ctx.restore()
+
+  const channels = [data.r, data.g, data.b]
+  const barW = chartW / 256
+  for (let ci = 0; ci < 3; ci++) {
+    ctx.fillStyle = colors[ci][0]
+    ctx.globalAlpha = 0.7
+    for (let i = 0; i < 256; i++) {
+      const barH = (channels[ci][i] / maxVal) * chartH
+      const x = pad.left + i * barW + 1
+      const y = pad.top + chartH - barH
+      ctx.fillRect(x, y, Math.max(1, barW - 1), barH)
+    }
+    ctx.globalAlpha = 1
+  }
+
+  // X axis labels
+  ctx.fillStyle = '#9ca3af'
+  ctx.font = '9px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('0', pad.left, h - 6)
+  ctx.fillText('255', pad.left + chartW, h - 6)
+  ctx.fillText('Pixel value', pad.left + chartW / 2, h - 6)
+
+  // Legend
+  const legendY = pad.top - 2
+  for (let ci = 0; ci < 3; ci++) {
+    const lx = pad.left + chartW - 140 + ci * 50
+    ctx.fillStyle = colors[ci][0]
+    ctx.fillRect(lx, legendY, 10, 10)
+    ctx.fillStyle = '#6b7280'
+    ctx.font = '9px sans-serif'
+    ctx.textAlign = 'left'
+    ctx.fillText(labels[ci], lx + 13, legendY + 9)
+  }
+}
+
 /**
  * Vẽ histogram so sánh Cover vs Stego theo từng bin giá trị:
  *  - Bin có số lượng điểm ảnh BẰNG NHAU → tô màu kênh (RGB bình thường).
@@ -146,6 +219,22 @@ function imageToData(img: RawImage): ImageData {
 
 const CANVAS_SIZE = { w: 420, h: 220 }
 
+function formatImageSizeBytes(size: number): string {
+  const bytes = size.toLocaleString('en-US')
+
+  if (size >= 1024 * 1024) {
+    const mb = (size / (1024 * 1024)).toFixed(1)
+    return `${mb} MB (${bytes} bytes)`
+  }
+
+  if (size >= 1024) {
+    const kb = Math.floor(size / 1024)
+    return `${kb} KB (${bytes} bytes)`
+  }
+
+  return `${size} bytes`
+}
+
 interface AnalyticsTabProps {
   initialPair?: AnalysisPair | null
 }
@@ -163,6 +252,8 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
   const [loupePos, setLoupePos] = useState<{ x: number; y: number } | null>(null)
 
   const coverCanvasRef = useRef<HTMLCanvasElement>(null)
+  const stegoCanvasRef = useRef<HTMLCanvasElement>(null)
+  const redCanvasRef = useRef<HTMLCanvasElement>(null)
   const greenCanvasRef = useRef<HTMLCanvasElement>(null)
   const blueCanvasRef = useRef<HTMLCanvasElement>(null)
   const coverLoupeRef = useRef<HTMLCanvasElement>(null)
@@ -218,7 +309,14 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
       const maxVal = Math.max(...allValues, 1)
 
       if (coverCanvasRef.current) {
-        drawCombinedHistogram(coverCanvasRef.current, histCover, histStego, 'r', maxVal)
+        drawHistogram(coverCanvasRef.current, histCover, 'Cover Image', maxVal)
+      }
+      if (stegoCanvasRef.current) {
+        drawHistogram(stegoCanvasRef.current, histStego, 'Stego Image', maxVal)
+      }
+
+      if (redCanvasRef.current) {
+        drawCombinedHistogram(redCanvasRef.current, histCover, histStego, 'r', maxVal)
       }
       if (greenCanvasRef.current) {
         drawCombinedHistogram(greenCanvasRef.current, histCover, histStego, 'g', maxVal)
@@ -369,6 +467,11 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
             onChange={handleCoverChange}
             className="file-cyber"
           />
+          {coverFile && (
+            <p className="mt-2 text-xs text-slate-400">
+              Dung lượng ảnh: <span className="mono text-cyan-300">{formatImageSizeBytes(coverFile.size)} </span>
+            </p>
+          )}
           {coverPreview && (
             <div
               className="relative mt-3 rounded-lg overflow-hidden border border-cyber-blue/20 cursor-crosshair"
@@ -410,6 +513,11 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
             onChange={handleStegoChange}
             className="file-cyber"
           />
+          {stegoFile && (
+            <p className="mt-2 text-xs text-slate-400">
+              Dung lượng ảnh: <span className="mono text-emerald-300">{formatImageSizeBytes(stegoFile.size)}</span>
+            </p>
+          )}
           {stegoPreview && (
             <div className="relative mt-3 rounded-lg overflow-hidden border border-cyber-blue/20">
               <img
@@ -459,7 +567,7 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
             <input
               type="range"
               min="2"
-              max="12"
+              max="500"
               step="0.5"
               value={loupeZoom}
               onChange={(e) => setLoupeZoom(Number(e.target.value))}
@@ -482,9 +590,37 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
         </div>
       )}
 
-      {/* Biểu đồ Histogram kết hợp */}
+      {/* Phân tích Biểu đồ Histogram */}
       {coverFile && stegoFile && (
         <>
+          {/* Biểu đồ Histogram */}
+          <div className="glass p-5">
+            <h3 className="panel-title mb-4 text-center justify-center">
+              Biểu đồ Histogram RGB
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <canvas
+                  ref={coverCanvasRef}
+                  width={CANVAS_SIZE.w}
+                  height={CANVAS_SIZE.h}
+                  className="hist-canvas"
+                />
+                <p className="mt-2 text-center text-xs font-medium text-cyan-300">Ảnh gốc (Cover)</p>
+              </div>
+              <div>
+                <canvas
+                  ref={stegoCanvasRef}
+                  width={CANVAS_SIZE.w}
+                  height={CANVAS_SIZE.h}
+                  className="hist-canvas"
+                />
+                <p className="mt-2 text-center text-xs font-medium text-emerald-300">Ảnh giấu tin (Stego)</p>
+              </div>
+            </div>
+          </div>
+          
+          {/* Biểu đồ Histogram kết hợp */}
           <div className="glass p-5">
             <p className="panel-title mb-1">Biểu đồ Histogram kết hợp</p>
             <p className="text-xs text-slate-500 mb-4">
@@ -494,13 +630,16 @@ export default function AnalyticsTab({ initialPair }: AnalyticsTabProps) {
             </p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <canvas ref={coverCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
+                <canvas ref={redCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
+                <p className="mt-2 text-center text-xs font-medium text-rose-300">Kênh Đỏ (Red)</p>
               </div>
               <div>
                 <canvas ref={greenCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
+                <p className="mt-2 text-center text-xs font-medium text-emerald-300">Kênh Lục (Green)</p>
               </div>
               <div>
                 <canvas ref={blueCanvasRef} width={CANVAS_SIZE.w} height={CANVAS_SIZE.h} className="hist-canvas" />
+                <p className="mt-2 text-center text-xs font-medium text-sky-300">Kênh Lam (Blue)</p>
               </div>
             </div>
           </div>

@@ -1,4 +1,30 @@
-import type { EmbedResponse, ExtractResponse, EmbedMode } from '../types'
+import type {
+  CapacityResponse,
+  EmbedResponse,
+  ExtractResponse,
+  EmbedMode,
+} from '../types'
+
+async function parseError(res: Response): Promise<string> {
+  const err = await res.json().catch(() => ({ detail: 'Lỗi kết nối đến server' }))
+  return err.detail || 'Lỗi không xác định'
+}
+
+export async function checkCapacity(image: File): Promise<CapacityResponse> {
+  const formData = new FormData()
+  formData.append('image', image)
+
+  const res = await fetch('/api/capacity', {
+    method: 'POST',
+    body: formData,
+  })
+
+  if (!res.ok) {
+    throw new Error(await parseError(res))
+  }
+
+  return res.json()
+}
 
 export async function embedImage(
   image: File,
@@ -20,8 +46,7 @@ export async function embedImage(
   })
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Lỗi kết nối đến server' }))
-    throw new Error(err.detail || 'Lỗi không xác định')
+    throw new Error(await parseError(res))
   }
 
   return res.json()
@@ -43,8 +68,7 @@ export async function extractImage(
   })
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Lỗi kết nối đến server' }))
-    throw new Error(err.detail || 'Lỗi không xác định')
+    throw new Error(await parseError(res))
   }
 
   return res.json()
